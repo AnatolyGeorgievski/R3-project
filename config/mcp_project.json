@@ -170,72 +170,6 @@
       }
     },
     {
-      "name": "tv_news",
-      "description": "news slots from the local schedule cache",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "c": { "type": "string", "description": "channel id" },
-          "d": { "type": "string", "description": "DDMMYY or YYYY-MM-DD" }
-        }
-      }
-    },
-    {
-      "name": "tv_film",
-      "description": "unix time where the film starts on the cut tape",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "c": { "type": "string", "description": "channel id" },
-          "s": { "type": "string", "description": "unix seconds inside the slot" }
-        },
-        "required": ["c", "s"]
-      }
-    },
-    {
-      "name": "tv_skip",
-      "description": "skip an ad and return the next fragment",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "c": { "type": "string", "description": "channel id" },
-          "s": { "type": "string", "description": "unix seconds of the current fragment" }
-        },
-        "required": ["c", "s"]
-      }
-    },
-    {
-      "name": "tv_mark",
-      "description": "mark a fragment as ad or film and correct the schedule",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "c": { "type": "string", "description": "channel id" },
-          "s": { "type": "string", "description": "unix seconds of the fragment" },
-          "k": { "type": "string", "description": "ad or film" }
-        },
-        "required": ["c", "s", "k"]
-      }
-    },
-    {
-      "name": "tv_cut",
-      "description": "cut a schedule slot into fragments on the local tape",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "c": { "type": "string", "description": "channel id" },
-          "s": { "type": "string", "description": "slot start, unix seconds" },
-          "r": { "type": "string", "description": "seconds to cut, default 60" }
-        },
-        "required": ["c", "s"]
-      }
-    },
-    {
       "name": "lucien",
       "description": "name the catalog for a question. then find -d that catalog",
       "inputSchema": {
@@ -256,7 +190,7 @@
     },
     {
       "name": "find",
-      "description": "search a rag store. default file is the log slab",
+      "description": "search the RAGB slab. arXiv RAG2 is not this file",
       "inputSchema": {
         "type": "object",
         "additionalProperties": true,
@@ -267,7 +201,7 @@
           },
           "f": {
             "type": "string",
-            "description": "store path, default rag.store"
+            "description": "RAGB slab, default /var/lib/lucien/rag.slab"
           },
           "d": {
             "type": "string",
@@ -307,12 +241,6 @@
       "name": "default_journal",
       "description": "chat journal for project default",
       "mimeType": "application/x-ndjson"
-    },
-    {
-      "uri": "tv://eye/journal",
-      "name": "eye_journal",
-      "description": "robot eye journal",
-      "mimeType": "application/x-ndjson"
     }
   ],
   "resourceTemplates": [
@@ -327,18 +255,6 @@
       "name": "project_file",
       "description": "project document: markdown, pdf or image",
       "mimeType": "application/octet-stream"
-    },
-    {
-      "uriTemplate": "tv://eye/epg/{channel}/{day}",
-      "name": "eye_epg",
-      "description": "cached program guide, one slot per line",
-      "mimeType": "application/x-ndjson"
-    },
-    {
-      "uriTemplate": "tv://eye/slot/{channel}/{ut}",
-      "name": "eye_slot",
-      "description": "cut tape of one schedule slot",
-      "mimeType": "application/x-ndjson"
     }
   ]
 }

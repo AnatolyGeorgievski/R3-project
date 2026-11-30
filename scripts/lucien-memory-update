@@ -1,0 +1,21 @@
+#!/bin/sh
+# geolab/ИМЯ -> /var/lib/lucien/memory.ИМЯ
+# Сервер project не трогает.
+name="$1"
+conf=/etc/lucien/memory.conf
+case "$name" in
+cursor-log) name=cursor ;;
+esac
+if [ -z "$name" ] || [ ! -f "$conf" ]; then
+	echo "нет $name в $conf" >&2
+	exit 2
+fi
+path=$(awk -v n="$name" '$1 == n { $1 = ""; sub(/^ /, ""); print; exit }' "$conf")
+if [ -z "$path" ]; then
+	echo "нет $name в $conf" >&2
+	exit 2
+fi
+if [ -d "$path/.svn" ]; then
+	svn update --non-interactive "$path" || exit 1
+fi
+exec /usr/local/bin/rag-index --memory "$name"

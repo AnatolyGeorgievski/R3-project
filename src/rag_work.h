@@ -27,6 +27,8 @@ int rag_build_load(struct rag_build *b, const char *path);
 void rag_build_omit_path(struct rag_build *b, const char *path);
 /* Снимает записи, чей путь лежит в каталоге dir. Вектора не эмбеддит. */
 void rag_build_omit_dir(struct rag_build *b, const char *dir);
+/* Оставляет записи только этого каталога. Чужой путь из памяти имени уходит. */
+void rag_build_keep_dir(struct rag_build *b, const char *dir);
 /* text не NULL. В плиту кладётся не длиннее 1500 байт, после имени. */
 void rag_build_add(struct rag_build *b, const char *name, const char *text, const float *v);
 int rag_build_write(struct rag_build *b, const char *path);

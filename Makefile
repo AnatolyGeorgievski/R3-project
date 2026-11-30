@@ -29,7 +29,7 @@ NET_SRC = \
 	netd.c \
 	mod_coord.c mod_dtree.c config.c \
 	net_applets.c net_printf.c net_passwd.c net_uuid.c net_conf.c net_test.c \
-	r3_mcp.c r3_mcp_applet.c mod_tv.c \
+	r3_mcp.c r3_mcp_applet.c \
 	stream_server.c server_tcp.c tcp_driver.c \
 	server_rest.c server_rest_mcp.c
 

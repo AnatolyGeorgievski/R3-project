@@ -4,9 +4,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define RAG_TOP 8
@@ -175,6 +178,47 @@ void rag_build_omit_dir(struct rag_build *b, const char *dir)
 	omit_if(b, dir, 1);
 }
 
+void rag_build_keep_dir(struct rag_build *b, const char *dir)
+{
+	GString *vecs, *names, *offs;
+	const uint32_t *old;
+	uint32_t i, n, klen;
+
+	if (!b->count || !dir || !dir[0])
+		return;
+	klen = (uint32_t)strlen(dir);
+	old = (const uint32_t *)b->offs->str;
+	vecs = g_string_sized_new(b->vecs->len ? b->vecs->len : 64);
+	names = g_string_sized_new(b->names->len ? b->names->len : 64);
+	offs = g_string_sized_new(b->offs->len ? b->offs->len : 64);
+	n = 0;
+	for (i = 0; i < b->count; i++) {
+		uint32_t a = old[i];
+		uint32_t z = (i + 1 < b->count) ? old[i + 1] : (uint32_t)b->names->len;
+		const char *rec = b->names->str + a;
+		int keep = z > a + klen && memcmp(rec, dir, klen) == 0
+			&& (rec[klen] == '/' || rec[klen] == '\n');
+		uint32_t at;
+
+		if (!keep)
+			continue;
+		at = (uint32_t)names->len;
+		g_string_overwrite_len(offs, offs->len, (const char *)&at, 4);
+		g_string_overwrite_len(names, names->len, rec, (ssize_t)(z - a));
+		g_string_overwrite_len(vecs, vecs->len,
+			b->vecs->str + (size_t)i * RAG_SIM_DIM * sizeof(uint16_t),
+			(ssize_t)(RAG_SIM_DIM * sizeof(uint16_t)));
+		n++;
+	}
+	g_string_free(b->vecs, TRUE);
+	g_string_free(b->names, TRUE);
+	g_string_free(b->offs, TRUE);
+	b->vecs = vecs;
+	b->names = names;
+	b->offs = offs;
+	b->count = n;
+}
+
 void rag_build_end(struct rag_build *b)
 {
 	g_string_free(b->vecs, TRUE);
@@ -187,6 +231,7 @@ void rag_build_end(struct rag_build *b)
 
 int rag_build_write(struct rag_build *b, const char *path)
 {
+	/* TODO: не писать поверх. Временный файл, fsync, rename. См. docs/TODO.md. */
 	struct ragb_hdr hdr;
 	uint32_t end;
 	FILE *fp;
@@ -404,13 +449,118 @@ int rag_work_query(const char *file, const char *q)
 	return rag_work_query_dir(file, q, NULL);
 }
 
+#define RAG_PLANES 64
+
+static float rag_plane[RAG_PLANES][RAG_SIM_DIM];
+static int rag_plane_ready;
+
+static uint32_t rag_rng(uint32_t *s)
+{
+	uint32_t x = *s;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*s = x;
+	return x;
+}
+
+static void rag_make_planes(void)
+{
+	uint32_t st = 0xA5A5u;
+	int i, j;
+	if (rag_plane_ready)
+		return;
+	for (i = 0; i < RAG_PLANES; i++) {
+		double n2 = 0;
+		for (j = 0; j < RAG_SIM_DIM; j++) {
+			float g = ((int)(rag_rng(&st) & 65535) - 32768) / 32768.f;
+			rag_plane[i][j] = g;
+			n2 += (double)g * g;
+		}
+		n2 = sqrt(n2);
+		for (j = 0; j < RAG_SIM_DIM; j++)
+			rag_plane[i][j] = (float)(rag_plane[i][j] / n2);
+	}
+	rag_plane_ready = 1;
+}
+
+static float rag_bf16(uint16_t h)
+{
+	uint32_t u = (uint32_t)h << 16;
+	float x;
+	memcpy(&x, &u, 4);
+	return x;
+}
+
+static uint64_t rag_sig_bf(const uint16_t *v, float *absb, int bbits)
+{
+	uint64_t sig = 0;
+	int i, j;
+	for (i = 0; i < RAG_PLANES; i++) {
+		double s = 0;
+		for (j = 0; j < RAG_SIM_DIM; j++)
+			s += (double)rag_bf16(v[j]) * rag_plane[i][j];
+		if (s >= 0)
+			sig |= 1ull << (63 - i);
+		if (i < bbits && absb)
+			absb[i] = fabsf((float)s);
+	}
+	return sig;
+}
+
+static int rag_load_sig(const char *file, uint32_t n, const uint16_t *vecs, uint64_t **out)
+{
+	char path[1100];
+	struct stat st, ss;
+	FILE *fp;
+	uint32_t count = 0, dim = 0;
+	char magic[4];
+	uint64_t *sig;
+	uint32_t i;
+
+	snprintf(path, sizeof path, "%s.sig", file);
+	rag_make_planes();
+	if (stat(file, &st) == 0 && stat(path, &ss) == 0 && ss.st_mtime >= st.st_mtime) {
+		fp = fopen(path, "rb");
+		if (fp && fread(magic, 1, 4, fp) == 4 && !memcmp(magic, "SIG1", 4)
+		    && fread(&count, 4, 1, fp) == 1 && fread(&dim, 4, 1, fp) == 1
+		    && count == n && dim == RAG_SIM_DIM) {
+			sig = malloc((size_t)n * sizeof *sig);
+			if (sig && fread(sig, sizeof *sig, n, fp) == n) {
+				fclose(fp);
+				*out = sig;
+				return 0;
+			}
+			free(sig);
+		}
+		if (fp)
+			fclose(fp);
+	}
+	sig = malloc((size_t)n * sizeof *sig);
+	if (!sig)
+		return -1;
+	for (i = 0; i < n; i++)
+		sig[i] = rag_sig_bf(vecs + (size_t)i * RAG_SIM_DIM, NULL, 0);
+	fp = fopen(path, "wb");
+	if (fp) {
+		uint32_t d = RAG_SIM_DIM;
+		fwrite("SIG1", 1, 4, fp);
+		fwrite(&n, 4, 1, fp);
+		fwrite(&d, 4, 1, fp);
+		fwrite(sig, sizeof *sig, n, fp);
+		fclose(fp);
+	}
+	*out = sig;
+	return 0;
+}
+
 int rag_work_query_dir(const char *file, const char *q, const char *dir)
 {
 	struct rag_open o;
 	uint16_t bf[RAG_SIM_DIM];
 	float qn, sc[RAG_TOP];
 	int id[RAG_TOP];
-	uint32_t i, n;
+	uint32_t i, n, opened = 0;
 	int k;
 
 	if (rag_open(file, &o) != 0) {
@@ -448,18 +598,53 @@ int rag_work_query_dir(const char *file, const char *q, const char *dir)
 		id[k] = -1;
 		sc[k] = -1.f;
 	}
-	for (i = 0; i < n; i++) {
-		if (dir && dir[0]) {
-			uint32_t a = o.offs[i];
-			uint32_t b = o.offs[i + 1];
-			const char *rec = o.names + a;
-			const char *nl = memchr(rec, '\n', b - a);
-			size_t plen = nl ? (size_t)(nl - rec) : (size_t)(b - a);
+	{
+		uint64_t *sig = NULL;
+		uint8_t *seen = calloc(n ? n : 1, 1);
+		int use_bucket = 0;
+		int bbits = 1;
+		uint64_t qsig, bucket;
 
-			if (!rag_path_in_dir(rec, plen, dir))
-				continue;
+		while (bbits < 12 && ((1u << bbits) * 64u) < n)
+			bbits++;
+		if (!(dir && dir[0]) && rag_load_sig(file, n, o.vecs, &sig) == 0) {
+			qsig = rag_sig_bf(bf, NULL, bbits);
+			bucket = qsig >> (64 - bbits);
+			for (i = 0; i < n; i++) {
+				uint64_t top = sig[i] >> (64 - bbits);
+				if (__builtin_popcountll(top ^ bucket) <= 1)
+					seen[i] = 1;
+			}
+			use_bucket = 1;
 		}
-		keep(id, sc, (int)i, rag_sim_cpu(bf, o.vecs + (size_t)i * RAG_SIM_DIM, qn));
+again:
+		opened = 0;
+		for (k = 0; k < RAG_TOP; k++) {
+			id[k] = -1;
+			sc[k] = -1.f;
+		}
+		for (i = 0; i < n; i++) {
+			if (use_bucket && !seen[i])
+				continue;
+			if (dir && dir[0]) {
+				uint32_t a = o.offs[i];
+				uint32_t b = o.offs[i + 1];
+				const char *rec = o.names + a;
+				const char *nl = memchr(rec, '\n', b - a);
+				size_t plen = nl ? (size_t)(nl - rec) : (size_t)(b - a);
+
+				if (!rag_path_in_dir(rec, plen, dir))
+					continue;
+			}
+			opened++;
+			keep(id, sc, (int)i, rag_sim_cpu(bf, o.vecs + (size_t)i * RAG_SIM_DIM, qn));
+		}
+		if (opened == 0 && use_bucket) {
+			use_bucket = 0;
+			goto again;
+		}
+		free(sig);
+		free(seen);
 	}
 	{
 		const char *doc[RAG_TOP];
@@ -524,6 +709,7 @@ int rag_work_query_dir(const char *file, const char *q, const char *dir)
 			tlen = 180;
 		printf("%.*s\t%.4f\t%.*s\n", plen, rec, sc[k], tlen > 0 ? tlen : 0, text);
 	}
+	printf("открыто %u из %u\n", opened, n);
 	munmap(o.map, o.size);
 	return 0;
 }

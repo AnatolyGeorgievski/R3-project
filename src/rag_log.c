@@ -201,7 +201,93 @@ static int have_path(const char *path)
 	return 0;
 }
 
-static void walk(const char *dir, int personal)
+static int ends_with(const char *name, const char *suf)
+{
+	size_t n = strlen(name), k = strlen(suf);
+	return n >= k && !strcmp(name + n - k, suf);
+}
+
+static int doc_name(const char *name)
+{
+	return ends_with(name, ".md") || ends_with(name, ".txt")
+		|| ends_with(name, ".odt") || ends_with(name, ".docx");
+}
+
+static void root_split(const char *line, char *logic, size_t nl, char *fs, size_t nf)
+{
+	const char *sp = strchr(line, ' ');
+	if (sp && sp[1] == '/') {
+		size_t n = (size_t)(sp - line);
+		if (n >= nl)
+			n = nl - 1;
+		memcpy(logic, line, n);
+		logic[n] = 0;
+		snprintf(fs, nf, "%s", sp + 1);
+	} else {
+		logic[0] = 0;
+		snprintf(fs, nf, "%s", line);
+	}
+}
+
+static void stored_name(char *out, size_t n, const char *logic,
+			const char *fs_root, const char *full)
+{
+	const char *rel;
+	if (!logic[0]) {
+		snprintf(out, n, "%s", full);
+		return;
+	}
+	rel = full + strlen(fs_root);
+	if (*rel == '/')
+		rel++;
+	snprintf(out, n, "%s/%s", logic, rel);
+}
+
+static char *read_office(const char *path)
+{
+	char q[1200], cmd[1400], *raw, *text;
+	FILE *fp;
+	size_t n = 0, i, w = 0;
+	q[w++] = '\'';
+	for (i = 0; path[i] && w + 6 < sizeof q; i++) {
+		if (path[i] == '\'') {
+			memcpy(q + w, "'\\''", 4);
+			w += 4;
+		} else
+			q[w++] = path[i];
+	}
+	q[w++] = '\'';
+	q[w] = 0;
+	snprintf(cmd, sizeof cmd, "unzip -p %s word/document.xml 2>/dev/null", q);
+	fp = popen(cmd, "r");
+	if (!fp)
+		return NULL;
+	raw = read_all(fp, &n);
+	pclose(fp);
+	if (!raw)
+		return NULL;
+	text = malloc(n + 1);
+	if (!text) {
+		free(raw);
+		return NULL;
+	}
+	w = 0;
+	for (i = 0; i < n; i++) {
+		if (raw[i] == '<') {
+			while (i < n && raw[i] != '>')
+				i++;
+			if (w && text[w - 1] != ' ')
+				text[w++] = ' ';
+			continue;
+		}
+		text[w++] = raw[i];
+	}
+	text[w] = 0;
+	free(raw);
+	return text;
+}
+
+static void walk(const char *dir, const char *fs_root, const char *logic, int personal)
 {
 	DIR *dp = opendir(dir);
 	struct dirent *de;
@@ -209,6 +295,7 @@ static void walk(const char *dir, int personal)
 		return;
 	while ((de = readdir(dp))) {
 		char path[1024];
+		char name[1024];
 		struct stat st;
 		if (de->d_name[0] == '.')
 			continue;
@@ -220,21 +307,25 @@ static void walk(const char *dir, int personal)
 		if (stat(path, &st) != 0)
 			continue;
 		if (S_ISDIR(st.st_mode))
-			walk(path, personal);
-		else if (S_ISREG(st.st_mode) && strstr(de->d_name, ".md") && !skipped(path)) {
-			FILE *fp;
-			size_t n = 0;
-			char *text;
-			if (have_path(path) && st.st_mtime <= since_time)
+			walk(path, fs_root, logic, personal);
+		else if (S_ISREG(st.st_mode) && doc_name(de->d_name) && !skipped(path)) {
+			char *text = NULL;
+			stored_name(name, sizeof name, logic, fs_root, path);
+			if (have_path(name) && st.st_mtime <= since_time)
 				continue;
-			rag_build_omit_path(&build, path);
-			fp = fopen(path, "r");
-			if (!fp)
-				continue;
-			text = read_all(fp, &n);
-			fclose(fp);
+			rag_build_omit_path(&build, name);
+			if (ends_with(de->d_name, ".odt") || ends_with(de->d_name, ".docx"))
+				text = read_office(path);
+			else {
+				FILE *fp = fopen(path, "r");
+				size_t n = 0;
+				if (fp) {
+					text = read_all(fp, &n);
+					fclose(fp);
+				}
+			}
 			if (text) {
-				chunk_file(path, text);
+				chunk_file(name, text);
 				free(text);
 			}
 		}
@@ -296,11 +387,11 @@ static int do_index(void)
 			char mems[16][1024];
 			int nm = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
 			for (r = 0; r < nroots; r++) {
-				char skip[1032];
+				char logic[256], fs[768], skip[1032];
 				size_t n = 0;
-				const char *s = roots[r];
-				while (s[n] && n + 8 < sizeof skip)
-					skip[n] = s[n], n++;
+				root_split(roots[r], logic, sizeof logic, fs, sizeof fs);
+				while (fs[n] && n + 8 < sizeof skip)
+					skip[n] = fs[n], n++;
 				memcpy(skip + n, "/cursor", 8);
 				rag_build_omit_dir(&build, skip);
 			}
@@ -315,8 +406,11 @@ static int do_index(void)
 	} else {
 		rag_build_begin(&build, RAG_SIM_DIM);
 	}
-	for (i = 0; i < (size_t)nroots; i++)
-		walk(roots[i], 0);
+	for (i = 0; i < (size_t)nroots; i++) {
+		char logic[256], fs[768];
+		root_split(roots[i], logic, sizeof logic, fs, sizeof fs);
+		walk(fs, fs, logic, 0);
+	}
 	if (n_added == 0) {
 		fprintf(stderr, "тихо, записей %u\n", build.count);
 		rag_build_end(&build);
@@ -344,12 +438,17 @@ static int index_memory(const char *name, const char *dir)
 	dim_db = RAG_SIM_DIM;
 	if (stat(slab, &st) == 0) {
 		since_time = st.st_mtime;
+		uint32_t was;
 		if (rag_build_load(&build, slab) != 0)
 			return 1;
+		was = build.count;
+		rag_build_keep_dir(&build, dir);
+		if (build.count != was)
+			n_added++;
 	} else {
 		rag_build_begin(&build, RAG_SIM_DIM);
 	}
-	walk(dir, 1);
+	walk(dir, dir, "", 1);
 	if (n_added == 0) {
 		fprintf(stderr, "память %s тихо, записей %u\n", name, build.count);
 		rag_build_end(&build);
@@ -394,22 +493,30 @@ int main(int argc, char **argv)
 {
 	lucien_var_dir();
 	int once = 0;
+	int slab = 0;
 	int pause = 30;
 	const char *only = NULL;
 	int i;
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--once"))
 			once = 1;
+		else if (!strcmp(argv[i], "--slab"))
+			slab = 1;
 		else if (!strcmp(argv[i], "--memory") && i + 1 < argc)
 			only = argv[++i];
 		else if (!strcmp(argv[i], "--sleep") && i + 1 < argc)
 			pause = atoi(argv[++i]);
 		else {
-			fprintf(stderr, "rag-index [--once] [--memory cursor] [--sleep СЕКУНДЫ]\n");
+			fprintf(stderr, "rag-index [--once] [--slab] [--memory cursor] [--sleep СЕКУНДЫ]\n");
 			return 2;
 		}
 	}
 	lucien_var_dir();
+	if (slab) {
+		if (load_roots() != 0)
+			return 1;
+		return do_index();
+	}
 	if (only) {
 		char mems[16][1024];
 		int n = load_lines(LUCIEN_MEMORY_CONF, mems, 16);

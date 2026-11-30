@@ -1,0 +1,13 @@
+#!/bin/sh
+# post-commit: $1 репозиторий. Координацию не останавливает.
+repos="$1"
+base=$(basename "$repos")
+case "$base" in
+nil|cursor-log) ;;
+*) exit 0 ;;
+esac
+mkdir -p /var/lib/lucien
+flock -n /var/lib/lucien/update.lock \
+	/usr/local/bin/lucien-memory-update "$base" \
+	>> /var/lib/lucien/update.log 2>&1 &
+exit 0
