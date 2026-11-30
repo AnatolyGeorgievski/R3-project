@@ -7,6 +7,7 @@
  * Короткий список отдаю на :8082.
  * Готово: я печатаю, лежит ли лучший полный сосед в отобранных корзинах, и восемь строк.
  */
+#include "lucien_paths.h"
 #include "rag_pages.h"
 
 #include <math.h>
@@ -22,7 +23,7 @@
 #define BBITS 16
 #define TOP 8
 
-static const char *db_path = "/home/george/R3-net/rag.log.db";
+static const char *db_path = LUCIEN_LSH;
 
 typedef struct {
 	char *path;
@@ -278,6 +279,7 @@ static void add_bucket(rag_store *s, uint32_t b, int *seen, int *n)
 
 int main(int argc, char **argv)
 {
+	lucien_var_dir();
 	rag_store *store = NULL;
 	float qv[DIM], abs16[BBITS], rs[TOP];
 	int order[BBITS];

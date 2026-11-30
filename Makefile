@@ -17,7 +17,7 @@ OPTIMIZATION += -ffast-math -ftree-vectorize
 
 CC = gcc $(OPTIMIZATION)
 CFLAGS = -std=gnu11 -O3 -fPIC -I$(R3NET)/include -I$(R3NET)/src -Isrc -I$(R3LIB)/src -I. \
-	-DR3_PROJECT_BUILD -DRAG_APPLET
+	-DR3_PROJECT_BUILD -DRAG_APPLET -DPROJECT_MCP
 LDFLAGS = -s -pthread -lm -Wl,--allow-multiple-definition
 vpath %.c src $(R3NET)/src
 
@@ -45,7 +45,7 @@ LIB_STATIC := $(PREBUILT_R3)
 
 NOFAST = $(filter-out -ffast-math -ftree-vectorize,$(OPTIMIZATION)) $(filter-out -ffast-math -ftree-vectorize,$(CFLAGS))
 
-.PHONY: all tools clean
+.PHONY: all tools install clean
 
 all: $(OUTPUT)
 
@@ -71,11 +71,11 @@ $(OUTPUT): $(APP_OBJECTS)
 	size $@
 
 rag-index: src/rag_log.c src/rag_work.c $(LIB_STATIC)
-	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_APPLET -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_APPLET -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
 		-o $@ src/rag_log.c src/rag_work.c $(LIB_STATIC) -lm -pthread
 
 rag-arxiv: src/rag_arxiv.c $(LIB_STATIC)
-	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
 		-o $@ src/rag_arxiv.c $(LIB_STATIC) -lm -pthread -lssl -lcrypto
 
 rag-store: src/rag_store.c $(LIB_STATIC)
@@ -89,5 +89,14 @@ rag-lsh: src/rag_lsh.c src/rag_pages.c $(LIB_STATIC)
 rag-pages: src/rag_pages.c
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_PAGES_TEST -o $@ src/rag_pages.c
 
+install: all tools
+	mkdir -p /usr/local/bin /etc/lucien $(LUCIEN_VAR)
+	cp -a project rag-index rag-arxiv rag-store rag-lsh /usr/local/bin/
+	cp -a config/mcp_project.json /etc/lucien/mcp.json
+	test -f /etc/lucien/index.conf || cp -a config/index.conf /etc/lucien/index.conf
+	test -f /etc/lucien/memory.conf || cp -a config/memory.conf /etc/lucien/memory.conf
+
 clean:
 	rm -rf $(OUTPUT) $(OBJDIR) rag-index rag-arxiv rag-store rag-lsh rag-pages
+
+LUCIEN_VAR ?= /var/lib/lucien

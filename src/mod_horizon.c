@@ -8,7 +8,7 @@
  * Базы нет или слово не найдено — «дерева нет», код 0.
  *
  * Применение.
- * Входит в netd_project.mak. Без -f база /home/george/R3-net/lucien.db.
+ * Без -f база /var/lib/lucien/lucien.db.
  *
  * \sa Apache Lucene BM25Similarity (https://lucene.apache.org/core/10_3_1/core/org/apache/lucene/search/similarities/BM25Similarity.html)
  * \sa Robertson & Zaragoza (2009), "The Probabilistic Relevance Framework: BM25 and Beyond"
@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "horizon_db.h"
+#include "lucien_paths.h"
 #include "r3_module.h"
 
 #undef _
@@ -55,7 +56,8 @@ int applet_lucien(int argc, char **argv)
 	if (r3_getopt(argc, argv, opt_val, &opt_msk, &MOD(lucien)) < 0)
 		return 2;
 	query = T(opt_msk, query) ? opt_val[KEY_query] : NULL;
-	file = T(opt_msk, file) ? opt_val[KEY_file] : "/home/george/R3-net/lucien.db";
+	lucien_var_dir();
+	file = T(opt_msk, file) ? opt_val[KEY_file] : LUCIEN_DB;
 	if (!query) {
 		printf("%s", __r3_mod_lucien.usage);
 		return 2;

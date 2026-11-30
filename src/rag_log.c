@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <math.h>
 #include "http_client.h"
+#include "lucien_paths.h"
 #include "rag_work.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,12 +30,9 @@
 #define CHUNK_MAX 900
 #define MODEL_NAME "Qwen3-Embedding-0.6B-Q8_0"
 
-static const char *roots[] = {
-	"/home/george/godminer/log",
-	"/home/george/R3-net/log",
-	"/home/george/QuantumNN/log",
-};
-static const char *db_path = "/home/george/R3-net/rag.slab";
+static char roots[16][1024];
+static int nroots;
+static const char *db_path = LUCIEN_SLAB;
 static const char *embed_host = "127.0.0.1";
 static int embed_port = 8081;
 
@@ -244,6 +242,42 @@ static void walk(const char *dir, int personal)
 	closedir(dp);
 }
 
+
+static int load_lines(const char *file, char storage[][1024], int cap)
+{
+	FILE *fp = fopen(file, "r");
+	char line[1024];
+	int n = 0;
+	if (!fp)
+		return -1;
+	while (n < cap && fgets(line, sizeof line, fp)) {
+		char *s = line;
+		char *e;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '#' || *s == '\n' || *s == 0)
+			continue;
+		e = s + strlen(s);
+		while (e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'))
+			*--e = 0;
+		snprintf(storage[n], sizeof storage[0], "%s", s);
+		n++;
+	}
+	fclose(fp);
+	return n;
+}
+
+static int load_roots(void)
+{
+	nroots = load_lines(LUCIEN_INDEX, roots, 16);
+	if (nroots < 0) {
+		fprintf(stderr, "нет %s\n", LUCIEN_INDEX);
+		nroots = 0;
+		return -1;
+	}
+	return 0;
+}
+
 static int do_index(void)
 {
 	struct stat st;
@@ -258,15 +292,30 @@ static int do_index(void)
 			return 1;
 		{
 			uint32_t was = build.count;
-			rag_build_omit_dir(&build, "/home/george/godminer/log/cursor");
-			rag_build_omit_dir(&build, "/home/george/netlab/nil/log");
+			int r;
+			char mems[16][1024];
+			int nm = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
+			for (r = 0; r < nroots; r++) {
+				char skip[1032];
+				size_t n = 0;
+				const char *s = roots[r];
+				while (s[n] && n + 8 < sizeof skip)
+					skip[n] = s[n], n++;
+				memcpy(skip + n, "/cursor", 8);
+				rag_build_omit_dir(&build, skip);
+			}
+			for (r = 0; r < nm; r++) {
+				char *sp = strchr(mems[r], ' ');
+				if (sp && sp[1])
+					rag_build_omit_dir(&build, sp + 1);
+			}
 			if (build.count != was)
 				n_added++;
 		}
 	} else {
 		rag_build_begin(&build, RAG_SIM_DIM);
 	}
-	for (i = 0; i < sizeof roots / sizeof roots[0]; i++)
+	for (i = 0; i < (size_t)nroots; i++)
 		walk(roots[i], 0);
 	if (n_added == 0) {
 		fprintf(stderr, "тихо, записей %u\n", build.count);
@@ -289,7 +338,7 @@ static int index_memory(const char *name, const char *dir)
 	char slab[256];
 	struct stat st;
 
-	snprintf(slab, sizeof slab, "/home/george/R3-net/rag.memory.%s", name);
+	snprintf(slab, sizeof slab, LUCIEN_MEMORY, name);
 	since_time = 0;
 	n_added = 0;
 	dim_db = RAG_SIM_DIM;
@@ -297,8 +346,6 @@ static int index_memory(const char *name, const char *dir)
 		since_time = st.st_mtime;
 		if (rag_build_load(&build, slab) != 0)
 			return 1;
-		if (!strcmp(name, "cursor"))
-			rag_build_omit_dir(&build, "/home/george/godminer/log/cursor");
 	} else {
 		rag_build_begin(&build, RAG_SIM_DIM);
 	}
@@ -319,17 +366,33 @@ static int index_memory(const char *name, const char *dir)
 
 static int one_pass(void)
 {
+	char mems[16][1024];
+	int i, n;
+	if (load_roots() != 0)
+		return 1;
 	if (do_index() != 0)
 		return 1;
-	if (index_memory("cursor", "/home/george/cursor-logs") != 0)
+	n = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
+	if (n < 0) {
+		fprintf(stderr, "нет %s\n", LUCIEN_MEMORY_CONF);
 		return 1;
-	if (index_memory("nil", "/home/george/netlab/nil/log") != 0)
-		return 1;
+	}
+	for (i = 0; i < n; i++) {
+		char *sp = strchr(mems[i], ' ');
+		if (!sp || !sp[1])
+			continue;
+		*sp = 0;
+		if (!strcmp(mems[i], "expert") || !strcmp(mems[i], "taburet"))
+			continue;
+		if (index_memory(mems[i], sp + 1) != 0)
+			return 1;
+	}
 	return 0;
 }
 
 int main(int argc, char **argv)
 {
+	lucien_var_dir();
 	int once = 0;
 	int pause = 30;
 	const char *only = NULL;
@@ -346,8 +409,26 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (only && !strcmp(only, "cursor"))
-		return index_memory("cursor", "/home/george/cursor-logs");
+	lucien_var_dir();
+	if (only) {
+		char mems[16][1024];
+		int n = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
+		int k;
+		if (n < 0) {
+			fprintf(stderr, "нет %s\n", LUCIEN_MEMORY_CONF);
+			return 1;
+		}
+		for (k = 0; k < n; k++) {
+			char *sp = strchr(mems[k], ' ');
+			if (!sp || !sp[1])
+				continue;
+			*sp = 0;
+			if (!strcmp(mems[k], only))
+				return index_memory(only, sp + 1);
+		}
+		fprintf(stderr, "нет имени %s в %s\n", only, LUCIEN_MEMORY_CONF);
+		return 2;
+	}
 	for (;;) {
 		if (one_pass() != 0)
 			return 1;

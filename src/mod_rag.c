@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "lucien_paths.h"
 #include "r3_module.h"
 #include "rag_work.h"
 
@@ -39,7 +40,8 @@ int applet_find(int argc, char **argv)
 	if (r3_getopt(argc, argv, opt_val, &opt_msk, &MOD(find)) < 0)
 		return 2;
 	query = T(opt_msk, query) ? opt_val[KEY_query] : NULL;
-	file = T(opt_msk, file) ? opt_val[KEY_file] : "/home/george/R3-net/rag.slab";
+	lucien_var_dir();
+	file = T(opt_msk, file) ? opt_val[KEY_file] : LUCIEN_SLAB;
 	dir = T(opt_msk, dir) ? opt_val[KEY_dir] : NULL;
 	if (!query) {
 		printf("%s", __r3_mod_find.usage);
@@ -89,6 +91,7 @@ int applet_log(int argc, char **argv)
 		fflush(stdout);
 		return 0;
 	}
-	snprintf(file, sizeof file, "/home/george/R3-net/rag.memory.%s", name);
+	lucien_var_dir();
+	snprintf(file, sizeof file, LUCIEN_MEMORY, name);
 	return rag_work_query_dir(file, query, dir);
 }

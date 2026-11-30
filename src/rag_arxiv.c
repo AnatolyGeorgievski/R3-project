@@ -19,14 +19,15 @@
 
 #define DIM 1024
 #define MODEL_NAME "Qwen3-Embedding-0.6B-Q8_0"
+#include "lucien_paths.h"
 
 static const char *arxiv_host = "export.arxiv.org";
 static const char *embed_host = "127.0.0.1";
 static int embed_port = 8081;
-static const char *db_path = "/home/george/R3-net/rag.arxiv.db";
-static const char *store_path = "/home/george/R3-net/rag.arxiv.store";
-static const char *store_bin = "/home/george/R3-net/rag-store";
-static const char *state_path = "/home/george/R3-net/rag.arxiv.start";
+static const char *db_path = LUCIEN_ARXIV_DB;
+static const char *store_path = LUCIEN_ARXIV_STORE;
+static const char *store_bin = LUCIEN_STORE_BIN;
+static const char *state_path = LUCIEN_ARXIV_START;
 
 struct rec {
 	char *path;
@@ -373,6 +374,7 @@ static void save_start(int start)
 
 int main(int argc, char **argv)
 {
+	lucien_var_dir();
 	int once = 0;
 	int pause = 3600;
 	int page = 8;
