@@ -1,0 +1,10 @@
+.obj/
+project
+rag-index
+rag-arxiv
+rag-store
+rag-lsh
+rag-pages
+*.db
+*.slab
+*.store
