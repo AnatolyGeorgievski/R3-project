@@ -26,14 +26,14 @@ CFLAGS += -D_GNU_SOURCE -U_FORTIFY_SOURCE -fno-stack-protector -D_BITS_STDIO_H
 endif
 
 NET_SRC = \
-	netd.c project_stubs.c \
+	netd.c \
 	mod_coord.c mod_dtree.c config.c \
 	net_applets.c net_printf.c net_passwd.c net_uuid.c net_conf.c net_test.c \
 	r3_mcp.c r3_mcp_applet.c mod_tv.c \
 	stream_server.c server_tcp.c tcp_driver.c \
 	server_rest.c server_rest_mcp.c
 
-OWN_SRC = mod_rag.c rag_work.c mod_horizon.c horizon_db.c bm25.c
+OWN_SRC = project_stubs.c mod_rag.c rag_work.c mod_horizon.c horizon_db.c bm25.c
 
 SRC = $(NET_SRC) $(OWN_SRC)
 APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))

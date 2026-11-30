@@ -71,6 +71,7 @@ log -n nil -d nil/log -q СЛОВА
 
 | файл | что |
 | --- | --- |
+| `src/project_stubs.c` | пустые init, install, react и ntp |
 | `src/bm25.c` | счёт слова |
 | `src/mod_horizon.c` | апплет `lucien` |
 | `src/horizon_db.c` | полотенце и полка |
