@@ -9,7 +9,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include "http_client.h"
+#include "http_app.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -150,7 +150,7 @@ static int embed(const char *text, float *v)
 	g_string_append(body, "{\"content\": \"");
 	json_escape_append(body, text, strlen(text));
 	g_string_append(body, "\"}");
-	if (http_post(resp, embed_host, embed_port, "/embedding",
+	if (http_call(resp, &r3_tcp_driver, embed_host, embed_port, "POST", "/embedding",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);

@@ -33,7 +33,7 @@ NET_SRC = \
 	stream_server.c server_tcp.c tcp_driver.c \
 	server_rest.c server_rest_mcp.c
 
-OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c mod_horizon.c horizon_db.c bm25.c
+OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c http_app.c mod_horizon.c horizon_db.c bm25.c
 
 SRC = $(NET_SRC) $(OWN_SRC)
 APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))
@@ -72,23 +72,23 @@ $(OUTPUT): $(APP_OBJECTS)
 
 rag-index: src/rag_log.c src/rag_work.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_APPLET -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_log.c src/rag_work.c src/publish_at.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_log.c src/rag_work.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-arxiv: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_arxiv.c src/publish_at.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_arxiv.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-eprint: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -DEPRINT -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_arxiv.c src/publish_at.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_arxiv.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-store: src/rag_store.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_store.c src/publish_at.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_store.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-lsh: src/rag_lsh.c src/rag_pages.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_lsh.c src/rag_pages.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_lsh.c src/rag_pages.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-pages: src/rag_pages.c
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_PAGES_TEST -o $@ src/rag_pages.c

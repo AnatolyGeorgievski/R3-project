@@ -11,7 +11,7 @@
 #include "rag_pages.h"
 
 #include <math.h>
-#include "http_client.h"
+#include "http_app.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,7 +160,7 @@ static int embed_query(const char *q, float *v)
 	g_string_append(body, "{\"content\":\"");
 	json_escape_append(body, prompted, strlen(prompted));
 	g_string_append(body, "\"}");
-	if (http_post(resp, "127.0.0.1", 8081, "/embedding",
+	if (http_call(resp, &r3_tcp_driver, "127.0.0.1", 8081, "POST", "/embedding",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
@@ -186,7 +186,7 @@ static int rerank(const char *q, int *cand, int n, float *scores)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (http_post(resp, "127.0.0.1", 8082, "/v1/rerank",
+	if (http_call(resp, &r3_tcp_driver, "127.0.0.1", 8082, "POST", "/v1/rerank",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);

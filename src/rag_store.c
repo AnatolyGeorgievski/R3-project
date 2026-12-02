@@ -5,7 +5,7 @@
 #include "rag_store.h"
 #include "h128.h"
 #include "glib.h"
-#include "http_client.h"
+#include "http_app.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -587,7 +587,7 @@ static int embed_query(const char *q, float *v)
 	json_escape_append(body, instruct, strlen(instruct));
 	json_escape_append(body, q, strlen(q));
 	g_string_append(body, "\"}");
-	if (http_post(resp, embed_host, embed_port, "/embedding",
+	if (http_call(resp, &r3_tcp_driver, embed_host, embed_port, "POST", "/embedding",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
@@ -645,7 +645,7 @@ static int rerank(const char *q, struct hit *h, int n)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (http_post(resp, embed_host, rerank_port, "/v1/rerank",
+	if (http_call(resp, &r3_tcp_driver, embed_host, rerank_port, "POST", "/v1/rerank",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);
