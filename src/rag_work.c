@@ -14,6 +14,9 @@
 
 #define RAG_TOP 8
 
+int tmpfile_at(int dirfd);
+int publish_at(int fd, int dirfd, const char *name);
+
 struct ragb_hdr {
 	char magic[4];
 	uint32_t ver;
@@ -229,12 +232,53 @@ void rag_build_end(struct rag_build *b)
 	b->offs = NULL;
 }
 
+static int write_all(int fd, const void *buf, size_t len)
+{
+	const char *p = buf;
+
+	while (len) {
+		ssize_t n = write(fd, p, len);
+
+		if (n <= 0)
+			return -1;
+		p += n;
+		len -= (size_t)n;
+	}
+	return 0;
+}
+
+static int open_parent_at(const char *path, char *name, size_t nlen, int *dirfd)
+{
+	const char *slash = strrchr(path, '/');
+	const char *base = slash ? slash + 1 : path;
+	size_t n = strlen(base);
+
+	if (!n || n + 1 > nlen)
+		return -1;
+	memcpy(name, base, n + 1);
+	if (!slash)
+		*dirfd = open(".", O_RDONLY | O_DIRECTORY);
+	else if (slash == path)
+		*dirfd = open("/", O_RDONLY | O_DIRECTORY);
+	else {
+		char dir[1100];
+		size_t dlen = (size_t)(slash - path);
+
+		if (dlen >= sizeof dir)
+			return -1;
+		memcpy(dir, path, dlen);
+		dir[dlen] = 0;
+		*dirfd = open(dir, O_RDONLY | O_DIRECTORY);
+	}
+	return *dirfd < 0 ? -1 : 0;
+}
+
 int rag_build_write(struct rag_build *b, const char *path)
 {
-	/* TODO: не писать поверх. Временный файл, fsync, rename. См. docs/TODO.md. */
 	struct ragb_hdr hdr;
 	uint32_t end;
-	FILE *fp;
+	char name[256];
+	int dirfd, fd, rc;
 
 	end = (uint32_t)b->names->len;
 	g_string_overwrite_len(b->offs, b->offs->len, (const char *)&end, 4);
@@ -244,15 +288,24 @@ int rag_build_write(struct rag_build *b, const char *path)
 	hdr.dim = b->dim;
 	hdr.count = b->count;
 	hdr.names_off = (uint32_t)(sizeof hdr + b->vecs->len);
-	fp = fopen(path, "wb");
-	if (!fp)
+	if (open_parent_at(path, name, sizeof name, &dirfd) != 0)
 		return -1;
-	fwrite(&hdr, sizeof hdr, 1, fp);
-	fwrite(b->vecs->str, 1, b->vecs->len, fp);
-	fwrite(b->offs->str, 1, b->offs->len, fp);
-	fwrite(b->names->str, 1, b->names->len, fp);
-	fclose(fp);
-	return 0;
+	fd = tmpfile_at(dirfd);
+	if (fd < 0) {
+		close(dirfd);
+		return -1;
+	}
+	if (write_all(fd, &hdr, sizeof hdr) != 0
+	    || write_all(fd, b->vecs->str, b->vecs->len) != 0
+	    || write_all(fd, b->offs->str, b->offs->len) != 0
+	    || write_all(fd, b->names->str, b->names->len) != 0) {
+		close(fd);
+		close(dirfd);
+		return -1;
+	}
+	rc = publish_at(fd, dirfd, name);
+	close(dirfd);
+	return rc;
 }
 
 struct rag_open {
@@ -541,14 +594,27 @@ static int rag_load_sig(const char *file, uint32_t n, const uint16_t *vecs, uint
 		return -1;
 	for (i = 0; i < n; i++)
 		sig[i] = rag_sig_bf(vecs + (size_t)i * RAG_SIM_DIM, NULL, 0);
-	fp = fopen(path, "wb");
-	if (fp) {
+	{
+		char name[256];
+		int dirfd, fd;
 		uint32_t d = RAG_SIM_DIM;
-		fwrite("SIG1", 1, 4, fp);
-		fwrite(&n, 4, 1, fp);
-		fwrite(&d, 4, 1, fp);
-		fwrite(sig, sizeof *sig, n, fp);
-		fclose(fp);
+
+		if (open_parent_at(path, name, sizeof name, &dirfd) == 0) {
+			fd = tmpfile_at(dirfd);
+			if (fd >= 0) {
+				if (write_all(fd, "SIG1", 4) != 0
+				    || write_all(fd, &n, 4) != 0
+				    || write_all(fd, &d, 4) != 0
+				    || write_all(fd, sig, (size_t)n * sizeof *sig) != 0) {
+					close(fd);
+					close(dirfd);
+				} else {
+					publish_at(fd, dirfd, name);
+					close(dirfd);
+				}
+			} else
+				close(dirfd);
+		}
 	}
 	*out = sig;
 	return 0;

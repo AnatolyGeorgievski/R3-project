@@ -33,7 +33,7 @@ NET_SRC = \
 	stream_server.c server_tcp.c tcp_driver.c \
 	server_rest.c server_rest_mcp.c
 
-OWN_SRC = project_stubs.c mod_rag.c rag_work.c mod_horizon.c horizon_db.c bm25.c
+OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c mod_horizon.c horizon_db.c bm25.c
 
 SRC = $(NET_SRC) $(OWN_SRC)
 APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))
@@ -45,11 +45,11 @@ LIB_STATIC := $(PREBUILT_R3)
 
 NOFAST = $(filter-out -ffast-math -ftree-vectorize,$(OPTIMIZATION)) $(filter-out -ffast-math -ftree-vectorize,$(CFLAGS))
 
-.PHONY: all tools install clean
+.PHONY: all tools install clean quark-test quark-base
 
 all: $(OUTPUT)
 
-tools: rag-index rag-arxiv rag-store rag-lsh rag-pages
+tools: rag-index rag-arxiv rag-eprint rag-store rag-lsh rag-pages
 
 $(OBJDIR):
 	mkdir -p $(OBJDIR)
@@ -70,17 +70,21 @@ $(OUTPUT): $(APP_OBJECTS)
 	$(CC) -o $@ $(APP_OBJECTS) $(LIB_STATIC) $(LDFLAGS)
 	size $@
 
-rag-index: src/rag_log.c src/rag_work.c $(LIB_STATIC)
+rag-index: src/rag_log.c src/rag_work.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_APPLET -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_log.c src/rag_work.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_log.c src/rag_work.c src/publish_at.c $(LIB_STATIC) -lm -pthread
 
-rag-arxiv: src/rag_arxiv.c $(LIB_STATIC)
+rag-arxiv: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_arxiv.c $(LIB_STATIC) -lm -pthread -lssl -lcrypto
+		-o $@ src/rag_arxiv.c src/publish_at.c $(LIB_STATIC) -lm -pthread
 
-rag-store: src/rag_store.c $(LIB_STATIC)
+rag-eprint: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -DEPRINT -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+		-o $@ src/rag_arxiv.c src/publish_at.c $(LIB_STATIC) -lm -pthread
+
+rag-store: src/rag_store.c src/publish_at.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
-		-o $@ src/rag_store.c $(LIB_STATIC) -lm -pthread
+		-o $@ src/rag_store.c src/publish_at.c $(LIB_STATIC) -lm -pthread
 
 rag-lsh: src/rag_lsh.c src/rag_pages.c $(LIB_STATIC)
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
@@ -89,14 +93,25 @@ rag-lsh: src/rag_lsh.c src/rag_pages.c $(LIB_STATIC)
 rag-pages: src/rag_pages.c
 	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_PAGES_TEST -o $@ src/rag_pages.c
 
+quark-test: src/quark.c src/quark_test.c
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3LIB)/src \
+		-o $@ src/quark_test.c src/quark.c -pthread
+	./$@
+
+# Тот же прогон на файле R3-lib.
+quark-base: src/quark_test.c
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DQUARK_BASELINE -I src -I $(R3LIB)/src \
+		-o $@ src/quark_test.c $(R3LIB)/src/r3_quark.c -pthread
+	./$@
+
 install: all tools
 	mkdir -p /usr/local/bin /etc/lucien $(LUCIEN_VAR)
-	cp -a project rag-index rag-arxiv rag-store rag-lsh /usr/local/bin/
+	cp -a project rag-index rag-arxiv rag-eprint rag-store rag-lsh /usr/local/bin/
 	cp -a config/mcp_project.json /etc/lucien/mcp.json
 	test -f /etc/lucien/index.conf || cp -a config/index.conf /etc/lucien/index.conf
 	test -f /etc/lucien/memory.conf || cp -a config/memory.conf /etc/lucien/memory.conf
 
 clean:
-	rm -rf $(OUTPUT) $(OBJDIR) rag-index rag-arxiv rag-store rag-lsh rag-pages
+	rm -rf $(OUTPUT) $(OBJDIR) rag-index rag-arxiv rag-eprint rag-store rag-lsh rag-pages quark-test quark-base
 
 LUCIEN_VAR ?= /var/lib/lucien

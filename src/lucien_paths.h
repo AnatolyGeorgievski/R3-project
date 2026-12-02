@@ -19,6 +19,10 @@
 #define LUCIEN_ARXIV_DB     LUCIEN_VAR "/arxiv.db"
 #define LUCIEN_ARXIV_STORE  LUCIEN_VAR "/arxiv.store"
 #define LUCIEN_ARXIV_START  LUCIEN_VAR "/arxiv.start"
+#define LUCIEN_ARXIV_SEEN   LUCIEN_VAR "/arxiv.seen"
+#define LUCIEN_EPRINT_DB    LUCIEN_VAR "/eprint.db"
+#define LUCIEN_EPRINT_STORE LUCIEN_VAR "/eprint.store"
+#define LUCIEN_EPRINT_SEEN  LUCIEN_VAR "/eprint.seen"
 #define LUCIEN_LSH          LUCIEN_VAR "/lsh.db"
 #define LUCIEN_STORE_BIN    "/usr/local/bin/rag-store"
 

@@ -143,6 +143,69 @@ float rag_cosine_bf16(const uint16_t *a, const uint16_t *b)
 	return (float)(dot / sqrt(na * nb));
 }
 
+
+int tmpfile_at(int dirfd);
+int publish_at(int fd, int dirfd, const char *name);
+
+static int open_out_at(const char *path, char *name, size_t nlen, int *dirfd, FILE **out)
+{
+	const char *slash = strrchr(path, '/');
+	const char *base = slash ? slash + 1 : path;
+	size_t n = strlen(base);
+	int fd;
+
+	*out = NULL;
+	*dirfd = -1;
+	if (!n || n + 1 > nlen)
+		return -1;
+	memcpy(name, base, n + 1);
+	if (!slash)
+		*dirfd = open(".", O_RDONLY | O_DIRECTORY);
+	else if (slash == path)
+		*dirfd = open("/", O_RDONLY | O_DIRECTORY);
+	else {
+		char dir[1100];
+		size_t dlen = (size_t)(slash - path);
+
+		if (dlen >= sizeof dir)
+			return -1;
+		memcpy(dir, path, dlen);
+		dir[dlen] = 0;
+		*dirfd = open(dir, O_RDONLY | O_DIRECTORY);
+	}
+	if (*dirfd < 0)
+		return -1;
+	fd = tmpfile_at(*dirfd);
+	if (fd < 0) {
+		close(*dirfd);
+		*dirfd = -1;
+		return -1;
+	}
+	*out = fdopen(fd, "w+");
+	if (!*out) {
+		close(fd);
+		close(*dirfd);
+		*dirfd = -1;
+		return -1;
+	}
+	return 0;
+}
+
+static int finish_publish(FILE *out, int dirfd, const char *name)
+{
+	int held;
+
+	if (fflush(out) != 0) {
+		fclose(out);
+		return -1;
+	}
+	held = dup(fileno(out));
+	fclose(out);
+	if (held < 0)
+		return -1;
+	return publish_at(held, dirfd, name);
+}
+
 static int write_all(FILE *fp, const void *p, size_t n)
 {
 	return fwrite(p, 1, n, fp) == n ? 0 : -1;
@@ -223,6 +286,8 @@ int rag_store_build(const char *src, const char *dst)
 	char *blob = NULL;
 	size_t blob_n = 0, blob_cap = 0;
 	int rc = -1;
+	int dirfd = -1;
+	char name[256];
 
 	in = fopen(src, "rb");
 	if (!in)
@@ -280,8 +345,7 @@ int rag_store_build(const char *src, const char *dst)
 		grp[bucket].ix[grp[bucket].n++] = i;
 	}
 
-	out = fopen(dst, "wb");
-	if (!out)
+	if (open_out_at(dst, name, sizeof name, &dirfd, &out) != 0)
 		goto done;
 	{
 		uint8_t oh[RAG_HDR];
@@ -432,10 +496,13 @@ done:
 	if (in)
 		fclose(in);
 	if (out) {
-		fclose(out);
-		if (rc != 0)
-			remove(dst);
+		if (rc == 0 && finish_publish(out, dirfd, name) != 0)
+			rc = -1;
+		else if (rc != 0)
+			fclose(out);
 	}
+	if (dirfd >= 0)
+		close(dirfd);
 	if (recs) {
 		for (i = 0; i < count; i++) {
 			free(recs[i].path);
@@ -835,6 +902,7 @@ int rag_store_query(rag_store *s, const char *q)
 	}
 	for (i = 0; i < (uint32_t)top; i++)
 		print_hit(&hits[i]);
+	fflush(stdout);
 	free(hits);
 	return 0;
 }
@@ -1262,6 +1330,9 @@ static int stage3(const char *dst)
 	uint32_t bbits, nrec, i, g;
 	uint32_t rng = 1;
 	FILE *out = NULL;
+	int dirfd = -1;
+	char name[256];
+	int published = 0;
 	int rc = 1;
 
 	bbits = (uint32_t)rag_bbits(nslot);
@@ -1310,8 +1381,7 @@ static int stage3(const char *dst)
 	for (i = 0; i < nslot; i++)
 		ids[at[bucket[i]] + cnt[bucket[i]]++] = i;
 
-	out = fopen(dst, "wb");
-	if (!out)
+	if (open_out_at(dst, name, sizeof name, &dirfd, &out) != 0)
 		goto out;
 	{
 		uint8_t oh[RAG_HDR];
@@ -1447,8 +1517,16 @@ static int stage3(const char *dst)
 		}
 		free(ovs);
 	}
-	fclose(out);
+	if (finish_publish(out, dirfd, name) != 0) {
+		out = NULL;
+		goto out;
+	}
 	out = NULL;
+	published = 1;
+	if (dirfd >= 0) {
+		close(dirfd);
+		dirfd = -1;
+	}
 	free(bf);
 	bf = NULL;
 	{
@@ -1543,6 +1621,8 @@ static int stage3(const char *dst)
 out:
 	if (out)
 		fclose(out);
+	if (dirfd >= 0)
+		close(dirfd);
 	free(planes);
 	free(bf);
 	free(sig);
@@ -1553,7 +1633,7 @@ out:
 	free(dirs);
 	free(vr);
 	free(blob);
-	if (rc != 0)
+	if (rc != 0 && published)
 		remove(dst);
 	return rc;
 }
