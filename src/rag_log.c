@@ -10,10 +10,11 @@
  * Тихий проход: ни один журнал не новее плиты, я сплю.
  */
 #define _GNU_SOURCE
+#include "r3_runtime.h"
 #include <stdint.h>
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include "http_app.h"
 #include "lucien_paths.h"
@@ -287,50 +288,77 @@ static char *read_office(const char *path)
 	return text;
 }
 
-static void walk(const char *dir, const char *fs_root, const char *logic, int personal)
+static void walk(const char *dir, const char *fs_root, const char *logic, int personal);
+
+struct walk_cx {
+	const char *dir;
+	const char *fs_root;
+	const char *logic;
+	int personal;
+};
+
+static int walk_ent(const dirent_t *de, void *user)
 {
-	DIR *dp = opendir(dir);
-	struct dirent *de;
-	if (!dp)
-		return;
-	while ((de = readdir(dp))) {
-		char path[1024];
-		char name[1024];
-		struct stat st;
-		if (de->d_name[0] == '.')
-			continue;
-		if (!strcmp(de->d_name, "expert") || !strcmp(de->d_name, "taburet"))
-			continue;
-		if (!personal && !strcmp(de->d_name, "cursor"))
-			continue;
-		snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
-		if (stat(path, &st) != 0)
-			continue;
-		if (S_ISDIR(st.st_mode))
-			walk(path, fs_root, logic, personal);
-		else if (S_ISREG(st.st_mode) && doc_name(de->d_name) && !skipped(path)) {
-			char *text = NULL;
-			stored_name(name, sizeof name, logic, fs_root, path);
-			if (have_path(name) && st.st_mtime <= since_time)
-				continue;
-			rag_build_omit_path(&build, name);
-			if (ends_with(de->d_name, ".odt") || ends_with(de->d_name, ".docx"))
-				text = read_office(path);
-			else {
-				FILE *fp = fopen(path, "r");
-				size_t n = 0;
-				if (fp) {
-					text = read_all(fp, &n);
-					fclose(fp);
-				}
-			}
-			if (text) {
-				chunk_file(name, text);
-				free(text);
+	struct walk_cx *cx = user;
+	char path[1024];
+	char name[1024];
+	struct stat st;
+
+	if (de->d_name[0] == '.')
+		return 0;
+	if (!strcmp(de->d_name, "expert") || !strcmp(de->d_name, "taburet"))
+		return 0;
+	if (!cx->personal && !strcmp(de->d_name, "cursor"))
+		return 0;
+	snprintf(path, sizeof path, "%s/%s", cx->dir, de->d_name);
+	if (stat(path, &st) != 0)
+		return 0;
+	if (S_ISDIR(st.st_mode))
+		walk(path, cx->fs_root, cx->logic, cx->personal);
+	else if (S_ISREG(st.st_mode) && doc_name(de->d_name) && !skipped(path)) {
+		char *text = NULL;
+		stored_name(name, sizeof name, cx->logic, cx->fs_root, path);
+		if (have_path(name) && st.st_mtime <= since_time)
+			return 0;
+		rag_build_omit_path(&build, name);
+		if (ends_with(de->d_name, ".odt") || ends_with(de->d_name, ".docx"))
+			text = read_office(path);
+		else {
+			FILE *fp = fopen(path, "r");
+			size_t n = 0;
+			if (fp) {
+				text = read_all(fp, &n);
+				fclose(fp);
 			}
 		}
+		if (text) {
+			chunk_file(name, text);
+			free(text);
+		}
 	}
-	closedir(dp);
+	return 0;
+}
+
+static void walk(const char *dir, const char *fs_root, const char *logic, int personal)
+{
+	struct walk_cx cx;
+	uint8_t page[4096];
+	int fd, cursor = 0, next = 0;
+
+	fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	cx.dir = dir;
+	cx.fs_root = fs_root;
+	cx.logic = logic;
+	cx.personal = personal;
+	do {
+		int n = dirent_page(fd, page, sizeof page, NULL, 0, walk_ent, &cx, cursor, &next);
+		if (n < 0)
+			break;
+		cursor = next;
+	} while (next >= 0);
+	close(fd);
 }
 
 

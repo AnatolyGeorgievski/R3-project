@@ -26,12 +26,14 @@
  * Счёт в выдаче округлён до трёх знаков.
  */
 #define _GNU_SOURCE
+#include "r3_runtime.h"
 #include "bm25.h"
 #include <glib.h>
 
 #include <ctype.h>
-#include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -219,40 +221,64 @@ static GNode *new_dir(GNode *parent, const char *path)
 	return n;
 }
 
+static int walk(GNode *parent, const char *dir);
+
+struct walk_cx {
+	GNode *id;
+	const char *dir;
+	int err;
+};
+
+static int walk_ent(const dirent_t *de, void *user)
+{
+	struct walk_cx *cx = user;
+	char path[4096];
+	struct stat st;
+
+	if (de->d_name[0] == '.' && strcmp(de->d_name, ".svn") == 0)
+		return 0;
+	snprintf(path, sizeof path, "%s/%s", cx->dir, de->d_name);
+	if (lstat(path, &st) != 0)
+		return 0;
+	if (S_ISLNK(st.st_mode))
+		return 0;
+	if (S_ISDIR(st.st_mode)) {
+		if (walk(cx->id, path) != 0) {
+			cx->err = -1;
+			return 1;
+		}
+	} else if (add_name(cx->id, de->d_name) != 0) {
+		cx->err = -1;
+		return 1;
+	}
+	return 0;
+}
+
 static int walk(GNode *parent, const char *dir)
 {
-	DIR *d;
-	struct dirent *de;
+	struct walk_cx cx;
+	uint8_t page[4096];
 	GNode *id;
+	int fd, cursor = 0, next = 0;
+
 	id = new_dir(parent, dir);
 	if (!id)
 		return -1;
-	d = opendir(dir);
-	if (!d)
+	fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
 		return -1;
-	while ((de = readdir(d))) {
-		char path[4096];
-		struct stat st;
-		if (de->d_name[0] == '.' &&
-		    (de->d_name[1] == 0 || de->d_name[1] == '.' ||
-		     strcmp(de->d_name, ".svn") == 0))
-			continue;
-		snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
-		if (lstat(path, &st) != 0)
-			continue;
-		if (S_ISLNK(st.st_mode))
-			continue;
-		if (S_ISDIR(st.st_mode)) {
-			if (walk(id, path) != 0) {
-				closedir(d);
-				return -1;
-			}
-		} else if (add_name(id, de->d_name) != 0) {
-			closedir(d);
+	cx.id = id;
+	cx.dir = dir;
+	cx.err = 0;
+	do {
+		int n = dirent_page(fd, page, sizeof page, NULL, 0, walk_ent, &cx, cursor, &next);
+		if (n < 0 || cx.err) {
+			close(fd);
 			return -1;
 		}
-	}
-	closedir(d);
+		cursor = next;
+	} while (next >= 0);
+	close(fd);
 	return 0;
 }
 
