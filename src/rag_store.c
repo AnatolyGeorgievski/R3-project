@@ -3,6 +3,8 @@
  * log/expert и log/taburet не читает.
  */
 #include "rag_store.h"
+#include "rag_mwc.h"
+#include "rag_slab.h"
 #include "h128.h"
 #include "glib.h"
 #include "http_app.h"
@@ -57,50 +59,34 @@ static uint32_t bucket_of(uint64_t sig, uint32_t bbits)
 	return (uint32_t)(sig >> (64 - bbits));
 }
 
-static uint32_t rng_next(uint32_t *s)
-{
-	uint32_t x = *s ? *s : 0xA5A5u;
-
-	x ^= x << 13;
-	x ^= x >> 17;
-	x ^= x << 5;
-	*s = x;
-	return x;
-}
-
 void rag_planes_draw(struct rag_plane *p, uint32_t seed)
 {
-	uint32_t s = seed ? seed : 0xA5A5u;
+	struct rag_mwc s;
 	int i, k;
 
+	rag_mwc_seed(&s, seed ? seed : 0xA5A5u);
 	for (i = 0; i < RAG_NPLANE; i++) {
 		double n2 = 0;
 
 		for (k = 0; k < RAG_DIM; k++) {
-			float g = ((int)(rng_next(&s) & 65535) - 32768) / 32768.f;
+			float g = ((int16_t)rag_mwc_next(&s)) * 0x1.0p-15f;
 
 			p[i].n[k] = g;
 			n2 += (double)g * g;
 		}
-		n2 = sqrt(n2);
-		if (n2 <= 0)
-			n2 = 1;
+		float inv_n2 = (n2 > 0.0f) ? (1.0f / sqrtf((float)n2)) : 0.0f;
 		for (k = 0; k < RAG_DIM; k++)
-			p[i].n[k] = (float)(p[i].n[k] / n2);
+			p[i].n[k] *= inv_n2;
 	}
 }
 
 uint64_t rag_sign(const struct rag_plane *p, const float *v)
 {
 	uint64_t sig = 0;
-	int i, k;
+	int i;
 
 	for (i = 0; i < RAG_NPLANE; i++) {
-		double acc = 0;
-
-		for (k = 0; k < RAG_DIM; k++)
-			acc += (double)p[i].n[k] * v[k];
-		if (acc >= 0)
+		if (rag_dot_f32(p[i].n, v, RAG_DIM) >= 0)
 			sig |= (uint64_t)1 << (63 - i);
 	}
 	return sig;
@@ -127,20 +113,7 @@ float rag_bf16_to_f32(uint16_t h)
 
 float rag_cosine_bf16(const uint16_t *a, const uint16_t *b)
 {
-	double dot = 0, na = 0, nb = 0;
-	int k;
-
-	for (k = 0; k < RAG_DIM; k++) {
-		float x = rag_bf16_to_f32(a[k]);
-		float y = rag_bf16_to_f32(b[k]);
-
-		dot += x * y;
-		na += x * x;
-		nb += y * y;
-	}
-	if (na <= 0 || nb <= 0)
-		return 0.f;
-	return (float)(dot / sqrt(na * nb));
+	return rag_vec_cos_bf16(a, b, RAG_DIM);
 }
 
 
@@ -788,10 +761,8 @@ int rag_store_query(rag_store *s, const char *q)
 	sig = rag_sign(s->planes, v);
 	bucket = bucket_of(sig, s->bbits);
 	for (i = 0; i < s->bbits && i < RAG_NPLANE; i++) {
-		double acc = 0;
+		double acc = rag_dot_f32(s->planes[i].n, v, RAG_DIM);
 
-		for (j = 0; j < RAG_DIM; j++)
-			acc += (double)s->planes[i].n[j] * v[j];
 		dist[i] = acc < 0 ? (float)-acc : (float)acc;
 		order[i] = (int)i;
 	}
@@ -1189,10 +1160,8 @@ static int stage2(const char *file, const char *q)
 	sig = rag_sign(s->planes, v);
 	bucket = bucket_of(sig, s->bbits);
 	for (i = 0; i < s->bbits && i < RAG_NPLANE; i++) {
-		double acc = 0;
+		double acc = rag_dot_f32(s->planes[i].n, v, RAG_DIM);
 
-		for (j = 0; j < RAG_DIM; j++)
-			acc += (double)s->planes[i].n[j] * v[j];
 		dist[i] = acc < 0 ? (float)-acc : (float)acc;
 		order[i] = (int)i;
 	}
@@ -1328,7 +1297,7 @@ static int stage3(const char *dst)
 	char *blob = NULL;
 	size_t blob_n = 0, blob_cap = 0;
 	uint32_t bbits, nrec, i, g;
-	uint32_t rng = 1;
+	struct rag_mwc rng;
 	FILE *out = NULL;
 	int dirfd = -1;
 	char name[256];
@@ -1345,12 +1314,13 @@ static int stage3(const char *dst)
 	if (!planes || !bf || !sig || !bucket || !cnt)
 		goto out;
 	rag_planes_draw(planes, 0xA5A5u);
+	rag_mwc_seed(&rng, 1u);
 	for (i = 0; i < nslot; i++) {
 		float v[RAG_DIM];
 		uint32_t k;
 
 		for (k = 0; k < RAG_DIM; k++)
-			v[k] = ((int)(rng_next(&rng) & 65535) - 32768) / 32768.f;
+			v[k] = ((int16_t)rag_mwc_next(&rng)) * 0x1.0p-15f;
 		sig[i] = rag_sign(planes, v);
 		for (k = 0; k < RAG_DIM; k++)
 			bf[(size_t)i * RAG_DIM + k] = rag_f32_to_bf16(v[k]);
@@ -1550,10 +1520,8 @@ static int stage3(const char *dst)
 		qsig = rag_sign(s->planes, qv);
 		bucket = bucket_of(qsig, s->bbits);
 		for (i = 0; i < s->bbits && i < RAG_NPLANE; i++) {
-			double acc = 0;
+			double acc = rag_dot_f32(s->planes[i].n, qv, RAG_DIM);
 
-			for (g = 0; g < RAG_DIM; g++)
-				acc += (double)s->planes[i].n[g] * qv[g];
 			dist[i] = acc < 0 ? (float)-acc : (float)acc;
 			order[i] = (int)i;
 		}

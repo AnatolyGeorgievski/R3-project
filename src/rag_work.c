@@ -1,4 +1,6 @@
 #include "rag_work.h"
+#include "rag_store.h"
+#include "rag_mwc.h"
 #include "rag_slab.h"
 #include "http_app.h"
 
@@ -502,57 +504,38 @@ int rag_work_query(const char *file, const char *q)
 	return rag_work_query_dir(file, q, NULL);
 }
 
-#define RAG_PLANES 64
-
-static float rag_plane[RAG_PLANES][RAG_SIM_DIM];
+static float rag_plane[RAG_NPLANE][RAG_SIM_DIM];
 static int rag_plane_ready;
-
-static uint32_t rag_rng(uint32_t *s)
-{
-	uint32_t x = *s;
-	x ^= x << 13;
-	x ^= x >> 17;
-	x ^= x << 5;
-	*s = x;
-	return x;
-}
 
 static void rag_make_planes(void)
 {
-	uint32_t st = 0xA5A5u;
+	struct rag_mwc st;
 	int i, j;
 	if (rag_plane_ready)
 		return;
-	for (i = 0; i < RAG_PLANES; i++) {
+	rag_mwc_seed(&st, 0xA5A5u);
+	for (i = 0; i < RAG_NPLANE; i++) {
 		double n2 = 0;
 		for (j = 0; j < RAG_SIM_DIM; j++) {
-			float g = ((int)(rag_rng(&st) & 65535) - 32768) / 32768.f;
+			float g = ((int16_t)rag_mwc_next(&st)) * 0x1.0p-15f;
 			rag_plane[i][j] = g;
 			n2 += (double)g * g;
 		}
-		n2 = sqrt(n2);
+		float inv_n2 = (n2 > 0.0f) ? (1.0f / sqrtf((float)n2)) : 0.0f;
 		for (j = 0; j < RAG_SIM_DIM; j++)
-			rag_plane[i][j] = (float)(rag_plane[i][j] / n2);
+			rag_plane[i][j] *= inv_n2;
 	}
 	rag_plane_ready = 1;
-}
-
-static float rag_bf16(uint16_t h)
-{
-	uint32_t u = (uint32_t)h << 16;
-	float x;
-	memcpy(&x, &u, 4);
-	return x;
 }
 
 static uint64_t rag_sig_bf(const uint16_t *v, float *absb, int bbits)
 {
 	uint64_t sig = 0;
-	int i, j;
-	for (i = 0; i < RAG_PLANES; i++) {
-		double s = 0;
-		for (j = 0; j < RAG_SIM_DIM; j++)
-			s += (double)rag_bf16(v[j]) * rag_plane[i][j];
+	int i;
+
+	for (i = 0; i < RAG_NPLANE; i++) {
+		double s = rag_dot_bf16_f32(v, rag_plane[i], RAG_SIM_DIM);
+
 		if (s >= 0)
 			sig |= 1ull << (63 - i);
 		if (i < bbits && absb)
@@ -575,7 +558,8 @@ static int rag_load_sig(const char *file, uint32_t n, const uint16_t *vecs, uint
 	rag_make_planes();
 	if (stat(file, &st) == 0 && stat(path, &ss) == 0 && ss.st_mtime >= st.st_mtime) {
 		fp = fopen(path, "rb");
-		if (fp && fread(magic, 1, 4, fp) == 4 && !memcmp(magic, "SIG1", 4)
+		/* SIG2: плоскости MWC64X/32. SIG1 собран xorshift (13, 17, 5). */
+		if (fp && fread(magic, 1, 4, fp) == 4 && !memcmp(magic, "SIG2", 4)
 		    && fread(&count, 4, 1, fp) == 1 && fread(&dim, 4, 1, fp) == 1
 		    && count == n && dim == RAG_SIM_DIM) {
 			sig = malloc((size_t)n * sizeof *sig);
@@ -602,7 +586,7 @@ static int rag_load_sig(const char *file, uint32_t n, const uint16_t *vecs, uint
 		if (open_parent_at(path, name, sizeof name, &dirfd) == 0) {
 			fd = tmpfile_at(dirfd);
 			if (fd >= 0) {
-				if (write_all(fd, "SIG1", 4) != 0
+				if (write_all(fd, "SIG2", 4) != 0
 				    || write_all(fd, &n, 4) != 0
 				    || write_all(fd, &d, 4) != 0
 				    || write_all(fd, sig, (size_t)n * sizeof *sig) != 0) {

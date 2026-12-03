@@ -9,6 +9,7 @@
  */
 #include "lucien_paths.h"
 #include "rag_pages.h"
+#include "rag_mwc.h"
 
 #include <math.h>
 #include "http_app.h"
@@ -53,30 +54,21 @@ static float bf16_to_f32(uint16_t h)
 	return x;
 }
 
-static uint32_t rng(uint32_t *s)
-{
-	uint32_t x = *s;
-	x ^= x << 13;
-	x ^= x >> 17;
-	x ^= x << 5;
-	*s = x;
-	return x;
-}
-
 static void make_planes(void)
 {
-	uint32_t st = 0xA5A5u;
+	struct rag_mwc st;
 	int i, j;
+	rag_mwc_seed(&st, 0xA5A5u);
 	for (i = 0; i < NPLANE; i++) {
 		double n2 = 0;
 		for (j = 0; j < DIM; j++) {
-			float g = ((int)(rng(&st) & 65535) - 32768) / 32768.f;
+			float g = ((int16_t)rag_mwc_next(&st)) * 0x1.0p-15f;
 			plane[i][j] = g;
 			n2 += (double)g * g;
 		}
-		n2 = sqrt(n2);
+		float inv_n2 = (n2 > 0.0f) ? (1.0f / sqrtf((float)n2)) : 0.0f;
 		for (j = 0; j < DIM; j++)
-			plane[i][j] = (float)(plane[i][j] / n2);
+			plane[i][j] *= inv_n2;
 	}
 }
 

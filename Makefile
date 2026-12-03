@@ -83,7 +83,7 @@ rag-eprint: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
 		-o $@ src/rag_arxiv.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-store: src/rag_store.c src/publish_at.c $(LIB_STATIC)
-	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+	gcc -std=c11 -O3 -march=native -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
 		-o $@ src/rag_store.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-lsh: src/rag_lsh.c src/rag_pages.c $(LIB_STATIC)
