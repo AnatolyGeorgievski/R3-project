@@ -233,6 +233,56 @@
         },
         "required": ["q", "n", "d"]
       }
+    },
+    {
+      "name": "dt",
+      "description": "каталог контейнера .dt, YAML-ish",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "$1": {
+            "type": "string",
+            "description": "файл.dt"
+          },
+          "$2": {
+            "type": "string",
+            "description": "индекс.yaml"
+          },
+          "$3": {
+            "type": "string",
+            "description": "предел распакованных байт или путь index.db"
+          },
+          "o": {
+            "type": "string",
+            "description": "каталог для тел"
+          },
+          "f": {
+            "type": "string",
+            "description": "выгрузить один файл по имени"
+          }
+        },
+        "required": ["$1", "$2"]
+      }
+    },
+    {
+      "name": "dtlist",
+      "description": "имена таблиц контейнера .dt, YAML-ish",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "$1": {
+            "type": "string",
+            "description": "файл.dt"
+          },
+          "$2": {
+            "type": "string",
+            "description": "имена.yaml"
+          }
+        },
+        "required": ["$1", "$2"]
+      }
     }
   ],
   "resources": [
