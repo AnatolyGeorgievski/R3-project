@@ -534,6 +534,52 @@ static int rec_ok(const char *rec, size_t plen, const char *dir, const char *whe
 	return 1;
 }
 
+static int utf8_fit(const char *s, int n, int max);
+
+/* Первая строка заголовка markdown. 0 — заголовка нет. */
+static int file_title(const char *path, int plen, char *out, int outn)
+{
+	char name[1024];
+	FILE *fp;
+	char line[512];
+
+	if (plen <= 0 || plen >= (int)sizeof name || outn < 8)
+		return 0;
+	memcpy(name, path, (size_t)plen);
+	name[plen] = 0;
+	fp = fopen(name, "r");
+	if (!fp)
+		return 0;
+	while (fgets(line, sizeof line, fp)) {
+		char *s = line;
+		int n, i;
+
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s != '#')
+			continue;
+		while (*s == '#')
+			s++;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		n = (int)strlen(s);
+		while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r'))
+			n--;
+		if (n <= 0)
+			continue;
+		if (n >= outn)
+			n = outn - 1;
+		n = utf8_fit(s, n, n >= outn ? outn - 1 : n);
+		for (i = 0; i < n; i++)
+			out[i] = s[i];
+		out[n] = 0;
+		fclose(fp);
+		return n;
+	}
+	fclose(fp);
+	return 0;
+}
+
 /* Срез на границе символа UTF-8, не внутри него. */
 static int utf8_fit(const char *s, int n, int max)
 {
@@ -858,7 +904,16 @@ again:
 		nl2 = memchr(text, '\n', tlen > 0 ? (size_t)tlen : 0);
 		if (nl2)
 			tlen = (int)(nl2 - text);
-		tlen = utf8_fit(text, tlen, 180);
+			tlen = utf8_fit(text, tlen, 180);
+		if (one_file) {
+			char title[240];
+			int tn = file_title(rec, plen, title, (int)sizeof title);
+
+			if (tn > 0) {
+				printf("%.*s\t%.4f\t%s\n", plen, rec, sc[k], title);
+				continue;
+			}
+		}
 		printf("%.*s\t%.4f\t%.*s\n", plen, rec, sc[k], tlen > 0 ? tlen : 0, text);
 	}
 	printf("открыто %u из %u\n", opened, n);

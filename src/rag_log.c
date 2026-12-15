@@ -166,6 +166,36 @@ static void add_chunk(const char *path, const char *s, int len)
 		fprintf(stderr, "добавлено %d\n", n_added);
 }
 
+/* Длинный абзац не обрезается: режется по предложению, хвост остаётся следующим куском. */
+static void add_span(const char *path, const char *s, int len)
+{
+	while (len > CHUNK_MAX) {
+		int cut = CHUNK_MAX;
+		int i;
+
+		for (i = cut; i > cut - 240 && i > 40; i--) {
+			char c = s[i - 1];
+
+			if ((c == '.' || c == '!' || c == '?' || c == ';')
+			    && (i == len || s[i] == ' ' || s[i] == '\n')) {
+				cut = i;
+				break;
+			}
+		}
+		add_chunk(path, s, cut);
+		if (cut >= len)
+			return;
+		s += cut;
+		len -= cut;
+		while (len > 0 && (*s == ' ' || *s == '\n')) {
+			s++;
+			len--;
+		}
+	}
+	if (len > 0)
+		add_chunk(path, s, len);
+}
+
 static void chunk_file(const char *path, const char *text)
 {
 	const char *p = text;
@@ -179,7 +209,7 @@ static void chunk_file(const char *path, const char *text)
 		end = strstr(p, "\n\n");
 		if (!end)
 			end = p + strlen(p);
-		add_chunk(path, start, (int)(end - start));
+		add_span(path, start, (int)(end - start));
 		p = end;
 	}
 }
@@ -306,8 +336,10 @@ static int walk_ent(const dirent_t *de, void *user)
 		return 0;
 	if (!strcmp(de->d_name, "expert") || !strcmp(de->d_name, "taburet"))
 		return 0;
-	/* history — сжатый чат, не дневник. */
-	if (cx->personal && !strcmp(de->d_name, "history"))
+	/* history — сжатый чат. README и *-state.md — не запись дневника. */
+	if (cx->personal && (!strcmp(de->d_name, "history")
+			    || !strcmp(de->d_name, "README.md")
+			    || strstr(de->d_name, "-state.md")))
 		return 0;
 	if (!cx->personal && !strcmp(de->d_name, "cursor"))
 		return 0;
