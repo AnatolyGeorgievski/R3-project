@@ -89,87 +89,6 @@
       }
     },
     {
-      "name": "applets",
-      "description": "list linked applets",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {}
-      }
-    },
-    {
-      "name": "passwd",
-      "description": "SSHA256 generate/check",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "$1": {
-            "type": "string"
-          },
-          "c": {
-            "type": "string",
-            "description": "check hash"
-          },
-          "p": {
-            "type": "string",
-            "description": "password"
-          }
-        }
-      }
-    },
-    {
-      "name": "uuid",
-      "description": "UUID v4",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {}
-      }
-    },
-    {
-      "name": "conf",
-      "description": "flat conf get/set",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "$1": {
-            "type": "string",
-            "description": "get|set|show"
-          },
-          "k": {
-            "type": "string"
-          },
-          "v": {
-            "type": "string"
-          }
-        }
-      }
-    },
-    {
-      "name": "test",
-      "description": "POSIX test / [",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "z": {
-            "type": "boolean"
-          },
-          "f": {
-            "type": "string"
-          },
-          "d": {
-            "type": "string"
-          },
-          "$1": {
-            "type": "string"
-          }
-        }
-      }
-    },
-    {
       "name": "lucien",
       "description": "name the catalog for a question. then find -d that catalog",
       "inputSchema": {
@@ -185,7 +104,9 @@
             "description": "shelf file, default lucien.db"
           }
         },
-        "required": ["q"]
+        "required": [
+          "q"
+        ]
       }
     },
     {
@@ -208,12 +129,14 @@
             "description": "catalog from lucien; search only this folder"
           }
         },
-        "required": ["q"]
+        "required": [
+          "q"
+        ]
       }
     },
     {
       "name": "log",
-      "description": "search one name's own memory. not the shared documents",
+      "description": "дневник имени. Без проекта и даты все записи равны. Проект сужает путь, дата ищется в имени файла.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": true,
@@ -228,60 +151,17 @@
           },
           "d": {
             "type": "string",
-            "description": "one catalog; own logs are not mixed"
+            "description": "проект, необязательно: R3-tv или godminer/log"
+          },
+          "t": {
+            "type": "string",
+            "description": "дата в пути, необязательно: 2026, 2026-12 или 2026-12-15"
           }
         },
-        "required": ["q", "n", "d"]
-      }
-    },
-    {
-      "name": "dt",
-      "description": "каталог контейнера .dt, YAML-ish",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "$1": {
-            "type": "string",
-            "description": "файл.dt"
-          },
-          "$2": {
-            "type": "string",
-            "description": "индекс.yaml"
-          },
-          "$3": {
-            "type": "string",
-            "description": "предел распакованных байт или путь index.db"
-          },
-          "o": {
-            "type": "string",
-            "description": "каталог для тел"
-          },
-          "f": {
-            "type": "string",
-            "description": "выгрузить один файл по имени"
-          }
-        },
-        "required": ["$1", "$2"]
-      }
-    },
-    {
-      "name": "dtlist",
-      "description": "имена таблиц контейнера .dt, YAML-ish",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "$1": {
-            "type": "string",
-            "description": "файл.dt"
-          },
-          "$2": {
-            "type": "string",
-            "description": "имена.yaml"
-          }
-        },
-        "required": ["$1", "$2"]
+        "required": [
+          "q",
+          "n"
+        ]
       }
     }
   ],

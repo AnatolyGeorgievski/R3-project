@@ -56,22 +56,51 @@ int applet_find(int argc, char **argv)
 #define KEYS \
 	_(q, query, TSTR, "query string"), \
 	_(n, name,  TSTR, "whose memory: cursor, nil"), \
-	_(d, dir,   TSTR, "one catalog; own logs are not mixed")
+	_(d, dir,   TSTR, "project, optional; all logs if empty"), \
+	_(t, when,  TSTR, "date in the path, optional: 2026-12")
 
 APPLET(log,
-       "this name's own logs in one catalog",
-       "log -n ИМЯ -d КАТАЛОГ -q СТРОКА\n",
+       "this name's diary",
+       "log -n ИМЯ -q СТРОКА [-d ПРОЕКТ] [-t ДАТА]\n",
        KEYS);
 
 #undef _
 #define _(s, n, t, d) KEY_##n
+
+static int memory_listed(const char *name)
+{
+	FILE *fp;
+	char line[1024];
+	size_t nlen;
+
+	if (!name || !name[0])
+		return 0;
+	nlen = strlen(name);
+	fp = fopen(LUCIEN_MEMORY_CONF, "r");
+	if (!fp)
+		return 0;
+	while (fgets(line, sizeof line, fp)) {
+		char *s = line;
+
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '#' || *s == '\n' || *s == '\0')
+			continue;
+		if (strncmp(s, name, nlen) == 0 && (s[nlen] == ' ' || s[nlen] == '\t')) {
+			fclose(fp);
+			return 1;
+		}
+	}
+	fclose(fp);
+	return 0;
+}
 
 int applet_log(int argc, char **argv)
 {
 	enum { KEYS, KEY_COUNT };
 	long opt_msk = 0;
 	char *opt_val[KEY_COUNT];
-	const char *query, *name, *dir;
+	const char *query, *name, *dir, *when;
 	char file[256];
 	int i;
 
@@ -82,8 +111,9 @@ int applet_log(int argc, char **argv)
 	query = T(opt_msk, query) ? opt_val[KEY_query] : NULL;
 	name = T(opt_msk, name) ? opt_val[KEY_name] : NULL;
 	dir = T(opt_msk, dir) ? opt_val[KEY_dir] : NULL;
-	if (!query || !name || !dir) {
-		printf("свои журналы не смешиваю: log -n ИМЯ -d КАТАЛОГ -q СТРОКА\n");
+	when = T(opt_msk, when) ? opt_val[KEY_when] : NULL;
+	if (!query || !name) {
+		printf("log -n ИМЯ -q СТРОКА [-d ПРОЕКТ] [-t ДАТА]\n");
 		return 2;
 	}
 	if (!strcmp(name, "expert") || !strcmp(name, "taburet")) {
@@ -91,7 +121,20 @@ int applet_log(int argc, char **argv)
 		fflush(stdout);
 		return 0;
 	}
+	/* Имя человека даёт http_authorization этого потока. В сессии MCP его нет.
+	 * Список пуст — -n остаётся явным аргументом.
+	 * Имя есть в memory.conf — чужой -n память не открывает. */
+	{
+		extern const char *http_user(void);
+		const char *who = http_user();
+
+		if (who && memory_listed(who) && strcmp(who, name) != 0) {
+			printf("чужое имя память не открывает\n");
+			fflush(stdout);
+			return 0;
+		}
+	}
 	lucien_var_dir();
 	snprintf(file, sizeof file, LUCIEN_MEMORY, name);
-	return rag_work_query_dir(file, query, dir);
+	return rag_work_query_log(file, query, dir, when);
 }

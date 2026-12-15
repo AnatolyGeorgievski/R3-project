@@ -41,6 +41,9 @@ void rag_build_end(struct rag_build *b);
  */
 int rag_work_query(const char *file, const char *q);
 int rag_work_query_dir(const char *file, const char *q, const char *dir);
+/* Дневник: все записи в косинусе. bucket — предварительный отбор, здесь он выключен.
+ * dir и when могут быть NULL. when ищется в пути: 2026, 2026-12, 2026-12-15. */
+int rag_work_query_log(const char *file, const char *q, const char *dir, const char *when);
 int rag_path_in_dir(const char *path, size_t n, const char *dir);
 
 #endif

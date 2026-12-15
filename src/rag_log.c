@@ -169,8 +169,7 @@ static void add_chunk(const char *path, const char *s, int len)
 static void chunk_file(const char *path, const char *text)
 {
 	const char *p = text;
-	int parts = 0;
-	while (*p && parts < 8) {
+	while (*p) {
 		const char *start, *end;
 		while (*p == '\n' || *p == '\r')
 			p++;
@@ -181,7 +180,6 @@ static void chunk_file(const char *path, const char *text)
 		if (!end)
 			end = p + strlen(p);
 		add_chunk(path, start, (int)(end - start));
-		parts++;
 		p = end;
 	}
 }
@@ -307,6 +305,9 @@ static int walk_ent(const dirent_t *de, void *user)
 	if (de->d_name[0] == '.')
 		return 0;
 	if (!strcmp(de->d_name, "expert") || !strcmp(de->d_name, "taburet"))
+		return 0;
+	/* history — сжатый чат, не дневник. */
+	if (cx->personal && !strcmp(de->d_name, "history"))
 		return 0;
 	if (!cx->personal && !strcmp(de->d_name, "cursor"))
 		return 0;
@@ -471,6 +472,11 @@ static int index_memory(const char *name, const char *dir)
 			return 1;
 		was = build.count;
 		rag_build_keep_dir(&build, dir);
+		{
+			char hist[512];
+			snprintf(hist, sizeof hist, "%s/history", dir);
+			rag_build_omit_dir(&build, hist);
+		}
 		if (build.count != was)
 			n_added++;
 	} else {

@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #define RAG_TOP 8
+#define RAG_POOL 32
 
 int tmpfile_at(int dirfd);
 int publish_at(int fd, int dirfd, const char *name);
@@ -34,6 +35,18 @@ static const int rerank_port = 8082;
 #define RAG_TEXT 1500
 static const char *instruct =
 	"Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: ";
+
+/* Реранкер восьми кусков занял около 7 с. Шина рвёт молчание на 3 с. */
+static int model_post(GString *resp, int port, const char *uri, const char *body, size_t len)
+{
+	int rc;
+
+	tcp_client_wait(30);
+	rc = http_call(resp, &r3_tcp_driver, embed_host, port, "POST", uri,
+		       "application/json", body, len);
+	tcp_client_wait(0);
+	return rc;
+}
 
 static uint16_t f32_to_bf16(float x)
 {
@@ -389,8 +402,7 @@ static int embed_query(const char *q, uint16_t *bf, float *qn)
 	json_escape_append(body, instruct, strlen(instruct));
 	json_escape_append(body, q, strlen(q));
 	g_string_append(body, "\"}");
-	if (http_call(resp, &r3_tcp_driver, embed_host, embed_port, "POST", "/embedding",
-		      "application/json", body->str, body->len) != 0)
+	if (model_post(resp, embed_port, "/embedding", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
 	if (!payload || parse_vec(payload, v) != 0)
@@ -404,15 +416,15 @@ static int embed_query(const char *q, uint16_t *bf, float *qn)
 	return 0;
 }
 
-static void keep(int *id, float *sc, int slot, float s)
+static void keep(int *id, float *sc, int cap, int slot, float s)
 {
 	int j;
 
-	if (s <= sc[RAG_TOP - 1])
+	if (s <= sc[cap - 1])
 		return;
-	id[RAG_TOP - 1] = slot;
-	sc[RAG_TOP - 1] = s;
-	for (j = RAG_TOP - 1; j > 0 && sc[j] > sc[j - 1]; j--) {
+	id[cap - 1] = slot;
+	sc[cap - 1] = s;
+	for (j = cap - 1; j > 0 && sc[j] > sc[j - 1]; j--) {
 		int ti = id[j];
 		float ts = sc[j];
 		id[j] = id[j - 1];
@@ -445,8 +457,7 @@ static int rerank(const char *q, const char **doc, int n, float *score)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (http_call(resp, &r3_tcp_driver, embed_host, rerank_port, "POST", "/v1/rerank",
-		      "application/json", body->str, body->len) != 0)
+	if (model_post(resp, rerank_port, "/v1/rerank", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);
 	if (!p)
@@ -502,6 +513,55 @@ int rag_path_in_dir(const char *path, size_t n, const char *dir)
 int rag_work_query(const char *file, const char *q)
 {
 	return rag_work_query_dir(file, q, NULL);
+}
+
+static int path_has(const char *path, size_t n, const char *s)
+{
+	size_t k;
+
+	if (!s || !s[0])
+		return 1;
+	k = strlen(s);
+	return k <= n && memmem(path, n, s, k) != NULL;
+}
+
+static int rec_ok(const char *rec, size_t plen, const char *dir, const char *when)
+{
+	if (dir && dir[0] && !rag_path_in_dir(rec, plen, dir))
+		return 0;
+	if (when && when[0] && !path_has(rec, plen, when))
+		return 0;
+	return 1;
+}
+
+/* Срез на границе символа UTF-8, не внутри него. */
+static int utf8_fit(const char *s, int n, int max)
+{
+	int i;
+	unsigned char c;
+	int need;
+
+	if (n > max)
+		n = max;
+	if (n <= 0)
+		return 0;
+	i = n;
+	while (i > 0 && ((unsigned char)s[i] & 0xc0) == 0x80)
+		i--;
+	if (i >= n)
+		return n;
+	c = (unsigned char)s[i];
+	if ((c & 0xe0) == 0xc0)
+		need = 2;
+	else if ((c & 0xf0) == 0xe0)
+		need = 3;
+	else if ((c & 0xf8) == 0xf0)
+		need = 4;
+	else
+		return i;
+	if (i + need > n)
+		return i;
+	return n;
 }
 
 static float rag_plane[RAG_NPLANE][RAG_SIM_DIM];
@@ -604,21 +664,36 @@ static int rag_load_sig(const char *file, uint32_t n, const uint16_t *vecs, uint
 	return 0;
 }
 
-int rag_work_query_dir(const char *file, const char *q, const char *dir)
+static int rec_path_eq(const struct rag_open *o, int ia, int ib)
+{
+	uint32_t aa = o->offs[ia], ba = o->offs[ia + 1];
+	uint32_t ab = o->offs[ib], bb = o->offs[ib + 1];
+	const char *pa = o->names + aa;
+	const char *pb = o->names + ab;
+	const char *na = memchr(pa, '\n', ba - aa);
+	const char *nb = memchr(pb, '\n', bb - ab);
+	size_t la = na ? (size_t)(na - pa) : (size_t)(ba - aa);
+	size_t lb = nb ? (size_t)(nb - pb) : (size_t)(bb - ab);
+
+	return la == lb && memcmp(pa, pb, la) == 0;
+}
+
+static int rag_work_query_ex(const char *file, const char *q, const char *dir,
+			     const char *when, int prefilter, int one_file)
 {
 	struct rag_open o;
 	uint16_t bf[RAG_SIM_DIM];
-	float qn, sc[RAG_TOP];
-	int id[RAG_TOP];
+	float qn, sc[RAG_POOL];
+	int id[RAG_POOL];
 	uint32_t i, n, opened = 0;
-	int k;
+	int k, cap;
 
 	if (rag_open(file, &o) != 0) {
 		printf("нет плиты %s\n", file);
 		return 1;
 	}
 	n = o.hdr->count;
-	if (dir && dir[0]) {
+	if ((dir && dir[0]) || (when && when[0])) {
 		int any = 0;
 
 		for (i = 0; i < n; i++) {
@@ -628,7 +703,7 @@ int rag_work_query_dir(const char *file, const char *q, const char *dir)
 			const char *nl = memchr(rec, '\n', b - a);
 			size_t plen = nl ? (size_t)(nl - rec) : (size_t)(b - a);
 
-			if (rag_path_in_dir(rec, plen, dir)) {
+			if (rec_ok(rec, plen, dir, when)) {
 				any = 1;
 				break;
 			}
@@ -644,7 +719,8 @@ int rag_work_query_dir(const char *file, const char *q, const char *dir)
 		munmap(o.map, o.size);
 		return 1;
 	}
-	for (k = 0; k < RAG_TOP; k++) {
+	cap = one_file ? RAG_POOL : RAG_TOP;
+	for (k = 0; k < RAG_POOL; k++) {
 		id[k] = -1;
 		sc[k] = -1.f;
 	}
@@ -657,7 +733,8 @@ int rag_work_query_dir(const char *file, const char *q, const char *dir)
 
 		while (bbits < 12 && ((1u << bbits) * 64u) < n)
 			bbits++;
-		if (!(dir && dir[0]) && rag_load_sig(file, n, o.vecs, &sig) == 0) {
+		if (prefilter && !(dir && dir[0]) && !(when && when[0]) &&
+		    rag_load_sig(file, n, o.vecs, &sig) == 0) {
 			qsig = rag_sig_bf(bf, NULL, bbits);
 			bucket = qsig >> (64 - bbits);
 			for (i = 0; i < n; i++) {
@@ -669,25 +746,25 @@ int rag_work_query_dir(const char *file, const char *q, const char *dir)
 		}
 again:
 		opened = 0;
-		for (k = 0; k < RAG_TOP; k++) {
+		for (k = 0; k < cap; k++) {
 			id[k] = -1;
 			sc[k] = -1.f;
 		}
 		for (i = 0; i < n; i++) {
 			if (use_bucket && !seen[i])
 				continue;
-			if (dir && dir[0]) {
+			if ((dir && dir[0]) || (when && when[0])) {
 				uint32_t a = o.offs[i];
 				uint32_t b = o.offs[i + 1];
 				const char *rec = o.names + a;
 				const char *nl = memchr(rec, '\n', b - a);
 				size_t plen = nl ? (size_t)(nl - rec) : (size_t)(b - a);
 
-				if (!rag_path_in_dir(rec, plen, dir))
+				if (!rec_ok(rec, plen, dir, when))
 					continue;
 			}
 			opened++;
-			keep(id, sc, (int)i, rag_sim_cpu(bf, o.vecs + (size_t)i * RAG_SIM_DIM, qn));
+			keep(id, sc, cap, (int)i, rag_sim_cpu(bf, o.vecs + (size_t)i * RAG_SIM_DIM, qn));
 		}
 		if (opened == 0 && use_bucket) {
 			use_bucket = 0;
@@ -695,6 +772,30 @@ again:
 		}
 		free(sig);
 		free(seen);
+	}
+	if (one_file) {
+		int nid[RAG_TOP];
+		float nsc[RAG_TOP];
+		int u = 0;
+
+		for (k = 0; k < cap && id[k] >= 0 && u < RAG_TOP; k++) {
+			int j, dup = 0;
+
+			for (j = 0; j < u; j++)
+				if (rec_path_eq(&o, id[k], nid[j])) {
+					dup = 1;
+					break;
+				}
+			if (dup)
+				continue;
+			nid[u] = id[k];
+			nsc[u] = sc[k];
+			u++;
+		}
+		for (k = 0; k < RAG_POOL; k++) {
+			id[k] = k < u ? nid[k] : -1;
+			sc[k] = k < u ? nsc[k] : -1.f;
+		}
 	}
 	{
 		const char *doc[RAG_TOP];
@@ -742,6 +843,8 @@ again:
 		}
 	}
 	for (k = 0; k < RAG_TOP && id[k] >= 0; k++) {
+		if (one_file && sc[k] < 0.05f)
+			continue;
 		uint32_t a = o.offs[id[k]];
 		uint32_t b = o.offs[id[k] + 1];
 		const char *rec = o.names + a;
@@ -755,13 +858,22 @@ again:
 		nl2 = memchr(text, '\n', tlen > 0 ? (size_t)tlen : 0);
 		if (nl2)
 			tlen = (int)(nl2 - text);
-		if (tlen > 180)
-			tlen = 180;
+		tlen = utf8_fit(text, tlen, 180);
 		printf("%.*s\t%.4f\t%.*s\n", plen, rec, sc[k], tlen > 0 ? tlen : 0, text);
 	}
 	printf("открыто %u из %u\n", opened, n);
 	munmap(o.map, o.size);
 	return 0;
+}
+
+int rag_work_query_dir(const char *file, const char *q, const char *dir)
+{
+	return rag_work_query_ex(file, q, dir, NULL, 1, 0);
+}
+
+int rag_work_query_log(const char *file, const char *q, const char *dir, const char *when)
+{
+	return rag_work_query_ex(file, q, dir, when, 0, 1);
 }
 
 #ifndef RAG_APPLET
