@@ -86,7 +86,28 @@ static GOptionEntry entries[] =
   { NULL }
 };
 
+#ifndef PROJECT_CLI
 #include <gtk/gtk.h>
+#include "hall.h"
+#include "chat.h"
+static gboolean chat_on_flag(gpointer data)
+{
+    Hall *hall = data;
+    struct chat_note *n;
+
+    if (!(chat_flag & (CHAT_READY | CHAT_EMPTY | CHAT_FAIL)))
+        return TRUE;
+    for (n = chat_notes; n; n = n->next)
+        chat_add(hall_chat(hall), n->from, n->when, n->text, n->flags & CHAT_MINE);
+    if (chat_flag & CHAT_FAIL)
+        hall_post(hall, "чат: журнал не прочитан");
+    else if (chat_flag & CHAT_EMPTY)
+        hall_post(hall, "чат: пусто");
+    else
+        hall_post(hall, "чат прочитан");
+    return FALSE;
+}
+#endif
 #define TAG(name) g_quark_from_static_string(#name)
 volatile int proc_runing = 0; //!< флаг работы процессов MCP
 int main(int argc, char **argv)
@@ -124,6 +145,17 @@ int main(int argc, char **argv)
     if (!config || !manifest) {
         return -1;
     }
+    const char *mcp_url = NULL;
+    const char *chat = json_get_string(config->value.list, TAG(chat), "default");
+    const char *name = json_get_string(config->value.list, TAG(name), "");
+    JsonNode *servers = json_object_get(manifest, g_quark_from_static_string("mcpServers"));
+    if (servers && servers->type == JSON_OBJECT && servers->value.list) {
+        JsonNode *srv = servers->value.list->data;
+        mcp_url = json_object_get_string(srv, g_quark_from_static_string("url"), NULL);
+    }
+    ProcStart start = { .url = mcp_url, .chat = chat, .name = name };
+
+#ifndef PROJECT_CLI
     gtk_init(&argc, &argv);
     Hall *hall = hall_new();
     if (config) {
@@ -132,14 +164,7 @@ int main(int argc, char **argv)
     }
     GtkWidget *window = hall_window(hall);
     gtk_widget_show_all(window);
-
-    const char *mcp_url = NULL;
-    JsonNode *servers = json_object_get(manifest, g_quark_from_static_string("mcpServers"));
-    if (servers && servers->type == JSON_OBJECT && servers->value.list) {
-        JsonNode *srv = servers->value.list->data;
-        mcp_url = json_object_get_string(srv, g_quark_from_static_string("url"), NULL);
-    }
-    ProcStart start = { .hall = hall, .url = mcp_url };
+    g_timeout_add(200, chat_on_flag, hall);
 
     proc_runing = 1;
     pthread_t thread;
@@ -151,6 +176,10 @@ int main(int argc, char **argv)
 
     proc_runing = 0;
     pthread_join(thread, NULL);
+#else
+    project_thread(&start);
+    chat_dump();
+#endif
     /* узлы дерева отдельно, строки лежат в тексте файла */
     json_free_antistatic(config);
     json_free_antistatic(manifest);

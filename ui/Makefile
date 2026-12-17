@@ -62,9 +62,19 @@ LIB_STATIC = $(OBJDIR)/lib$(LIB_NAME).a
 LIB_OBJECTS := $(addprefix $(OBJDIR)/,$(LIB_SRC:.c=.o))
 APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))
 
-.PHONY: all static clean
+.PHONY: all static clean cli
 
 all: static $(OUTPUT)
+
+# Тот же опрос, без GTK. Печатает флаги и текст обмена.
+cli:
+	mkdir -p $(OBJDIR)
+	$(CC) -DPROJECT_CLI -D_GNU_SOURCE -std=gnu11 \
+		-Isrc $(shell $(PKG) --cflags glib-2.0) -I$(R3LIB) -I$(R3NET) -I$(R3NET)/../include -I$(R3APP) \
+		-o $(OBJDIR)/project-chat \
+		src/main.c src/proc.c $(R3APP)/http_app.c $(R3NET)/tcp_driver.c \
+		$(R3LIB)/json.c $(R3LIB)/h128.c $(R3LIB)/xxh64.c \
+		-pthread $(shell $(PKG) --libs glib-2.0)
 
 static: $(LIB_STATIC)
 
