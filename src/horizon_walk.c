@@ -41,16 +41,13 @@
 #define MAX_NODES 250000
 #define MAX_TERMS 120000
 #define MAX_POST  2000000
-#define TOP 12
+#define TOP_K 12	//!< количество результатов для вывода
 
 /* Данные каталога. Связь с родителем и детьми — поля GNode, не этот struct. */
-/* Имя — кварк, как tag_id в json.h. Полный путь собирается по parent и не хранится.
- * На диск кварк не пишется: словарь строк, в узле индекс. При чтении индекс снова кварк.
- */
 struct vol {
-	GQuark name;
-	int dl;
-	double score;
+	GQuark name;  //!< имя каталога, кварк. Путь собирается по parent и не хранится.
+	int dl;       //!< длина тома: токены имени каталога и имён файлов внутри.
+	double score; //!< счёт запроса, сумма bm25_term.
 };
 
 struct post {
@@ -73,28 +70,36 @@ static struct post posts[MAX_POST];
 static int nposts;
 static int bucket[262144];
 
-static unsigned hash(const char *s)
+static int term_find(GQuark q, unsigned *slot)
 {
-	unsigned h = 5381;
-	while (*s)
-		h = h * 33u + (unsigned char)*s++;
-	return h;
+	unsigned i, mask = 262144 - 1;
+	const char *s = g_quark_to_string(q);
+
+	for (i = g_str_hash(s) & mask; bucket[i]; i = (i + 1) & mask) {
+		if (terms[bucket[i] - 1].q == q) {
+			if (slot)
+				*slot = i;
+			return bucket[i] - 1;
+		}
+	}
+	if (slot)
+		*slot = i;
+	return -1;
 }
 
 static int term_id(GQuark q)
 {
-	unsigned i, mask = 262144 - 1;
-	const char *s = g_quark_to_string(q);
-	for (i = hash(s) & mask; bucket[i]; i = (i + 1) & mask) {
-		if (terms[bucket[i] - 1].q == q)
-			return bucket[i] - 1;
-	}
+	unsigned slot;
+	int id = term_find(q, &slot);
+
+	if (id >= 0)
+		return id;
 	if (nterms >= MAX_TERMS)
 		return -1;
 	terms[nterms].q = q;
 	terms[nterms].npost = 0;
 	terms[nterms].head = -1;
-	bucket[i] = nterms + 1;
+	bucket[slot] = nterms + 1;
 	return nterms++;
 }
 
@@ -110,7 +115,7 @@ static void emit_span(struct bag *bag, int *nbag, const char *s, int a, int b)
 	if (b - a < 2 || b - a >= (int)sizeof tmp)
 		return;
 	for (i = 0; i < b - a; i++)
-		tmp[i] = (char)g_ascii_tolower((unsigned char)s[a + i]);
+		tmp[i] = (char)g_ascii_tolower(s[a + i]);
 	tmp[b - a] = 0;
 	id = term_id(g_quark_from_string(tmp));
 	if (id < 0)
@@ -135,10 +140,10 @@ static void tokens_of(const char *name, struct bag *bag, int *nbag)
 	len = (int)strlen(name);
 	i = 0;
 	while (i < len) {
-		while (i < len && !g_ascii_isalnum((unsigned char)name[i]))
+		while (i < len && !g_ascii_isalnum(name[i]))
 			i++;
 		start = i;
-		while (i < len && g_ascii_isalnum((unsigned char)name[i]))
+		while (i < len && g_ascii_isalnum(name[i]))
 			i++;
 		if (i == start)
 			break;
@@ -147,10 +152,10 @@ static void tokens_of(const char *name, struct bag *bag, int *nbag)
 			int k = start;
 			while (k < i) {
 				int a = k, c;
-				while (k < i && g_ascii_isalpha((unsigned char)name[k]))
+				while (k < i && g_ascii_isalpha(name[k]))
 					k++;
 				c = k;
-				while (k < i && g_ascii_isdigit((unsigned char)name[k]))
+				while (k < i && g_ascii_isdigit(name[k]))
 					k++;
 				if (c > a && k > c)
 					emit_span(bag, nbag, name, a, k);
@@ -206,7 +211,7 @@ static GNode *new_dir(GNode *parent, const char *path)
 	const char *base;
 	if (nnodes >= MAX_NODES)
 		return NULL;
-	v = g_new0(struct vol, 1);
+	v = g_slice_new0(struct vol);
 	n = g_node_new(v);
 	if (parent)
 		g_node_append(parent, n);
@@ -223,40 +228,50 @@ static GNode *new_dir(GNode *parent, const char *path)
 
 static int walk(GNode *parent, const char *dir);
 
-struct walk_cx {
+struct walk_ctx {
 	GNode *id;
 	const char *dir;
 	int err;
 };
-
-static int walk_ent(const dirent_t *de, void *user)
+/**
+ * @brief Обработка одного элемента каталога.
+ * @param de Элемент каталога.
+ * @param user_data Указатель на структуру данных.
+ * @return 0 в случае успеха, -1 в случае ошибки.
+ */
+static int walk_ent(const dirent_t *de, void *user_data)
 {
-	struct walk_cx *cx = user;
-	char path[4096];
+	struct walk_ctx *ctx = user_data;
+	char path[512];
 	struct stat st;
-
+/* Пропуск скрытых файлов и каталогов (.svn) -- обобщить на другие скрытые файлы и каталоги */
 	if (de->d_name[0] == '.' && strcmp(de->d_name, ".svn") == 0)
 		return 0;
-	snprintf(path, sizeof path, "%s/%s", cx->dir, de->d_name);
+	snprintf(path, sizeof path, "%s/%s", ctx->dir, de->d_name);
 	if (lstat(path, &st) != 0)
 		return 0;
 	if (S_ISLNK(st.st_mode))
 		return 0;
 	if (S_ISDIR(st.st_mode)) {
-		if (walk(cx->id, path) != 0) {
-			cx->err = -1;
+		if (walk(ctx->id, path) != 0) {
+			ctx->err = -1;
 			return 1;
 		}
-	} else if (add_name(cx->id, de->d_name) != 0) {
-		cx->err = -1;
+	} else if (add_name(ctx->id, de->d_name) != 0) {
+		ctx->err = -1;
 		return 1;
 	}
 	return 0;
 }
-
+/**
+ * @brief Обход каталога и добавление узлов в структуру данных.
+ * @param parent Родительский узел.
+ * @param dir Каталог для обхода.
+ * @return 0 в случае успеха, -1 в случае ошибки.
+ */
 static int walk(GNode *parent, const char *dir)
 {
-	struct walk_cx cx;
+	struct walk_ctx ctx;
 	uint8_t page[4096];
 	GNode *id;
 	int fd, cursor = 0, next = 0;
@@ -267,12 +282,12 @@ static int walk(GNode *parent, const char *dir)
 	fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
-	cx.id = id;
-	cx.dir = dir;
-	cx.err = 0;
+	ctx.id = id;
+	ctx.dir = dir;
+	ctx.err = 0;
 	do {
-		int n = dirent_page(fd, page, sizeof page, NULL, 0, walk_ent, &cx, cursor, &next);
-		if (n < 0 || cx.err) {
+		int n = dirent_page(fd, page, sizeof page, NULL, 0, walk_ent, &ctx, cursor, &next);
+		if (n < 0 || ctx.err) {
 			close(fd);
 			return -1;
 		}
@@ -287,10 +302,36 @@ struct hit {
 	GNode *node;
 };
 
-static int hit_cmp(const void *a, const void *b)
-{
+static int hit_cmp(const void *a, const void *b) {
 	double d = ((const struct hit *)b)->score - ((const struct hit *)a)->score;
 	return d < 0 ? -1 : d > 0 ? 1 : 0;
+}
+
+typedef void (*node_fn)(GNode *node, void *user);
+
+static void _node_foreach(GNode *node, node_fn cb, void *user) {
+	cb(node, user);
+	for (GNode *child = node->children; child; child = child->next)
+		_node_foreach(child, cb, user);
+}
+
+static void add_dl(GNode *node, void *user_data) {
+	double *sum = (double *)user_data;
+	*sum += ((struct vol *)node->data)->dl;
+}
+
+struct hit_fill {
+	struct hit *hits;
+	int n;
+};
+
+static void take_hit(GNode *node, void *user_data) {
+	struct hit_fill *f = (struct hit_fill *)user_data;
+	struct vol *v = node->data;
+
+	f->hits[f->n].score = v->score;
+	f->hits[f->n].node = node;
+	f->n++;
 }
 
 int main(int argc, char **argv)
@@ -298,34 +339,22 @@ int main(int argc, char **argv)
 	struct bm25 s;
 	struct hit *hits;
 	double sum_dl = 0, avg, idf;
-	const char *root, *query;
 	char word[128];
 	int i, nshow, wi;
 	if (argc != 3) {
 		fprintf(stderr, "horizon-walk КОРЕНЬ СЛОВО\n");
 		return 2;
 	}
-	root = argv[1];
-	query = argv[2];
+	const char *root  = argv[1];
+	const char *query = argv[2];
 	memset(bucket, 0, sizeof bucket);
 	if (walk(NULL, root) != 0) {
 		fprintf(stderr, "обход не кончился: узлов %d\n", nnodes);
 		return 1;
 	}
-	{
-		GNode *stack[65536];
-		int sp = 0;
-		if (shelf)
-			stack[sp++] = shelf;
-		while (sp) {
-			GNode *n = stack[--sp];
-			sum_dl += ((struct vol *)n->data)->dl;
-			for (n = n->children; n; n = n->next) {
-				if (sp < 65536)
-					stack[sp++] = n;
-			}
-		}
-	}
+	if (!shelf)
+		return 0;
+	_node_foreach(shelf, add_dl, &sum_dl);
 	avg = bm25_avgdl(sum_dl, (unsigned long)nnodes);
 	bm25_default(&s);
 	hits = calloc((size_t)nnodes, sizeof *hits);
@@ -334,58 +363,34 @@ int main(int argc, char **argv)
 	wi = 0;
 	while (query[wi]) {
 		int a, tid, k;
-		while (query[wi] && !g_ascii_isalnum((unsigned char)query[wi]))
+		while (query[wi] && !g_ascii_isalnum(query[wi]))
 			wi++;
 		a = wi;
-		while (query[wi] && g_ascii_isalnum((unsigned char)query[wi]))
+		while (query[wi] && g_ascii_isalnum(query[wi]))
 			wi++;
 		if (wi == a)
 			break;
 		if (wi - a >= (int)sizeof word)
 			continue;
 		for (k = 0; k < wi - a; k++)
-			word[k] = (char)g_ascii_tolower((unsigned char)query[a + k]);
+			word[k] = (char)g_ascii_tolower(query[a + k]);
 		word[wi - a] = 0;
-		tid = -1;
-		{
-			unsigned mask = 262144 - 1, slot;
-			for (slot = hash(word) & mask; bucket[slot]; slot = (slot + 1) & mask) {
-				if (terms[bucket[slot] - 1].q == g_quark_from_string(word)) {
-					tid = bucket[slot] - 1;
-					break;
-				}
-			}
-		}
+		tid = term_find(g_quark_from_string(word), NULL);
 		if (tid < 0)
 			continue;
 		idf = bm25_idf((unsigned long)terms[tid].npost, (unsigned long)nnodes);
 		for (k = terms[tid].head; k >= 0; k = posts[k].next) {
-			struct post *p = &posts[k];
-			((struct vol *)p->node->data)->score +=
-				bm25_term(&s, p->freq, ((struct vol *)p->node->data)->dl,
-					  avg, idf, 1);
+			struct vol *v = posts[k].node->data;
+			v->score +=	bm25_term(&s, posts[k].freq, v->dl, avg, idf, 1);
 		}
 	}
 	{
-		GNode *stack[65536];
-		int sp = 0, n = 0;
-		if (shelf)
-			stack[sp++] = shelf;
-		while (sp) {
-			GNode *node = stack[--sp];
-			struct vol *v = node->data;
-			hits[n].score = v->score;
-			hits[n].node = node;
-			n++;
-			for (node = node->children; node; node = node->next) {
-				if (sp < 65536)
-					stack[sp++] = node;
-			}
-		}
+		struct hit_fill fill = { hits, 0 };
+		_node_foreach(shelf, take_hit, &fill);
 	}
 	qsort(hits, (size_t)nnodes, sizeof *hits, hit_cmp);
 	fprintf(stderr, "каталогов %d слов %d avgdl %.3f\n", nnodes, nterms, avg);
-	nshow = nnodes < TOP ? nnodes : TOP;
+	nshow = nnodes < TOP_K ? nnodes : TOP_K;
 	for (i = 0; i < nshow; i++) {
 		GQuark names[64];
 		GNode *n;

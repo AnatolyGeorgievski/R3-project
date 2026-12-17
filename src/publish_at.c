@@ -6,7 +6,9 @@
  * Имя: linkat(fd, "", dirfd, .имя.staged, AT_EMPTY_PATH).
  * Подмена: renameat2 в том же dirfd, флаг 0. Потом fsync каталога.
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>

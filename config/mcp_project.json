@@ -1,7 +1,7 @@
 {
   "name": "r3-project",
   "version": "0.1",
-  "description": "coord chat + dtree; journal via resources/subscribe",
+  "description": "coord chat; journal via resources/subscribe",
   "protocolVersion": "2025-11-25",
   "serverInfo": {
     "name": "r3-project",
@@ -54,36 +54,6 @@
           "f": {
             "type": "string",
             "description": "path of md, pdf, jpeg, png, gif or webp"
-          }
-        }
-      }
-    },
-    {
-      "name": "dtree",
-      "description": "proj/part/osob tree",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "$1": {
-            "type": "string",
-            "description": "list|dump|seed|get|set|create|class"
-          },
-          "t": {
-            "type": "string",
-            "description": "type filter e.g. proj"
-          },
-          "o": {
-            "type": "string",
-            "description": "oid rt@ins"
-          },
-          "p": {
-            "type": "string",
-            "description": "property"
-          },
-          "c": {
-            "type": "string",
-            "description": "cmd alias"
           }
         }
       }

@@ -7,7 +7,6 @@ ARCH   ?= $(shell uname -m)
 UNAME  ?= $(shell uname -o)
 R3NET  ?= ../R3-net
 R3LIB  ?= ../R3-lib
-MCP1C  ?= ../MCP-1C
 OBJDIR ?= .obj
 OUTPUT ?= project
 
@@ -17,24 +16,24 @@ endif
 OPTIMIZATION += -ffast-math -ftree-vectorize
 
 CC = gcc $(OPTIMIZATION)
-CFLAGS = -std=gnu11 -O3 -fPIC -I$(R3NET)/include -I$(R3NET)/src -Isrc -I$(R3LIB)/src -I. \
+CFLAGS = -Wall -std=gnu11 -O3 -fPIC -I$(R3NET)/include -I$(R3NET)/src -Isrc -I$(R3LIB)/src -I. \
 	-DR3_PROJECT_BUILD -DRAG_APPLET -DPROJECT_MCP
-LDFLAGS = -s -pthread -lm -lz -lsqlite3 $(shell pkg-config --libs glib-2.0) -Wl,--allow-multiple-definition
-vpath %.c src $(R3NET)/src $(MCP1C)/src
+LDFLAGS = -s -pthread -lm -lz -luuid -lsqlite3 $(shell pkg-config --libs glib-2.0) -Wl,--allow-multiple-definition
+vpath %.c src $(R3NET)/src
 
 ifeq ($(UNAME),GNU/Linux)
 CFLAGS += -D_GNU_SOURCE -U_FORTIFY_SOURCE -fno-stack-protector -D_BITS_STDIO_H
 endif
 
+# mod_dtree.c net_test.c 
 NET_SRC = \
-	netd.c \
-	mod_coord.c mod_dtree.c config.c \
-	net_printf.c net_test.c \
+	netd.c mod_coord.c \
+	net_printf.c \
 	r3_mcp.c r3_mcp_applet.c \
-	stream_server.c server_tcp.c tcp_driver.c \
+	stream_server.c server_tcp.c tcp_driver.c config.c \
 	server_rest.c server_rest_mcp.c
 
-OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c http_app.c mod_horizon.c horizon_db.c bm25.c
+OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c http_app.c mod_horizon.c horizon_db.c bm25.c 
 
 SRC = $(NET_SRC) $(OWN_SRC)
 APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))
@@ -47,8 +46,6 @@ $(error need $(R3LIB)/build/gnu-$(ARCH)/libr3.a — make -C ../R3-lib static)
 endif
 LIB_STATIC := $(PREBUILT_R3)
 
-NOFAST = $(filter-out -ffast-math -ftree-vectorize,$(OPTIMIZATION)) $(filter-out -ffast-math -ftree-vectorize,$(CFLAGS))
-
 .PHONY: all tools install clean quark-test quark-base
 
 all: $(OUTPUT)
@@ -60,15 +57,6 @@ $(OBJDIR):
 
 $(OBJDIR)/%.o: %.c | $(OBJDIR)
 	$(CC) $(CFLAGS) -c -o $@ $<
-
-$(OBJDIR)/rag_work.o: src/rag_work.c | $(OBJDIR)
-	gcc $(NOFAST) -c -o $@ $<
-
-$(OBJDIR)/bm25.o: src/bm25.c | $(OBJDIR)
-	gcc $(NOFAST) -c -o $@ $<
-
-$(OBJDIR)/horizon_db.o: src/horizon_db.c | $(OBJDIR)
-	gcc -I$(R3LIB)/src $(NOFAST) -c -o $@ $<
 
 $(OUTPUT): $(APP_OBJECTS)
 	$(CC) -o $@ $(APP_OBJECTS) $(LIB_STATIC) $(LDFLAGS)

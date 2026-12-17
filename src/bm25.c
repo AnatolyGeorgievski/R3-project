@@ -47,25 +47,6 @@
  * Числа в этом списке округлены до трёх знаков. Программа проверки сравнивает полные значения.
  */
 
-void bm25_default(struct bm25 *s)
-{
-	s->k1 = 1.2;
-	s->b = 0.75;
-}
-
-double bm25_idf(unsigned long n, unsigned long N)
-{
-	return log(1.0 + ((double)N - (double)n + 0.5) / ((double)n + 0.5));
-}
-
-double bm25_avgdl(double sum_dl, unsigned long N)
-{
-	/* Пустая полка. Lucene в avgFieldLength на ноль узлов не делит. */
-	if (N == 0)
-		return 0.0;
-	return sum_dl / (double)N;
-}
-
 double bm25_term(const struct bm25 *s, double freq, double dl, double avgdl,
 		 double idf, double boost)
 {

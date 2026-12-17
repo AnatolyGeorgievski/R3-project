@@ -36,15 +36,26 @@ static const int rerank_port = 8082;
 static const char *instruct =
 	"Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: ";
 
-/* Реранкер восьми кусков занял около 7 с. Шина рвёт молчание на 3 с. */
+/* Реранкер восьми кусков занял около 7 с. Общий приём шины — 3 с, на этом сокете 30. */
 static int model_post(GString *resp, int port, const char *uri, const char *body, size_t len)
 {
+	struct http_conn c;
+	char pbuf[16];
+	int sec = 30;
 	int rc;
 
-	tcp_client_wait(30);
-	rc = http_call(resp, &r3_tcp_driver, embed_host, port, "POST", uri,
-		       "application/json", body, len);
-	tcp_client_wait(0);
+	snprintf(pbuf, sizeof pbuf, "%d", port);
+	if (http_init(&c, &r3_tcp_driver, embed_host, pbuf) != 0)
+		return -1;
+	if (c.drv->ioctl)
+		c.drv->ioctl(c.hdl, 0, &sec);
+	c.keepalive = 0;
+	rc = http_post(&c, uri, "application/json", body, len);
+	if (rc == 0 && resp) {
+		g_string_truncate(resp, 0);
+		g_string_append_len(resp, c.resp->str, c.resp->len);
+	}
+	http_close(&c);
 	return rc;
 }
 
@@ -904,7 +915,7 @@ again:
 		nl2 = memchr(text, '\n', tlen > 0 ? (size_t)tlen : 0);
 		if (nl2)
 			tlen = (int)(nl2 - text);
-			tlen = utf8_fit(text, tlen, 180);
+		tlen = utf8_fit(text, tlen, 180);
 		if (one_file) {
 			char title[240];
 			int tn = file_title(rec, plen, title, (int)sizeof title);

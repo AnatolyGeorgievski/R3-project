@@ -8,3 +8,5 @@ rag-pages
 *.db
 *.slab
 *.store
+ui/project-ui
+ui/project-ui.exe

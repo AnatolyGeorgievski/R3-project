@@ -29,6 +29,29 @@ static const int rerank_port = 8082;
 static const char *instruct =
 	"Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: ";
 
+/* Реранкер восьми кусков занял около 7 с. Общий приём шины — 3 с, на этом сокете 30. */
+static int model_post(GString *resp, int port, const char *uri, const char *body, size_t len)
+{
+	struct http_conn c;
+	char pbuf[16];
+	int sec = 30;
+	int rc;
+
+	snprintf(pbuf, sizeof pbuf, "%d", port);
+	if (http_init(&c, &r3_tcp_driver, embed_host, pbuf) != 0)
+		return -1;
+	if (c.drv->ioctl)
+		c.drv->ioctl(c.hdl, 0, &sec);
+	c.keepalive = 0;
+	rc = http_post(&c, uri, "application/json", body, len);
+	if (rc == 0 && resp) {
+		g_string_truncate(resp, 0);
+		g_string_append_len(resp, c.resp->str, c.resp->len);
+	}
+	http_close(&c);
+	return rc;
+}
+
 struct rag_store {
 	void *map;
 	size_t size;
@@ -560,8 +583,7 @@ static int embed_query(const char *q, float *v)
 	json_escape_append(body, instruct, strlen(instruct));
 	json_escape_append(body, q, strlen(q));
 	g_string_append(body, "\"}");
-	if (http_call(resp, &r3_tcp_driver, embed_host, embed_port, "POST", "/embedding",
-		      "application/json", body->str, body->len) != 0)
+	if (model_post(resp, embed_port, "/embedding", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
 	return payload ? parse_vec(payload, v) : -1;
@@ -618,8 +640,7 @@ static int rerank(const char *q, struct hit *h, int n)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (http_call(resp, &r3_tcp_driver, embed_host, rerank_port, "POST", "/v1/rerank",
-		      "application/json", body->str, body->len) != 0)
+	if (model_post(resp, rerank_port, "/v1/rerank", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);
 	if (!p)

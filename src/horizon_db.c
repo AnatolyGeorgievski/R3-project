@@ -12,6 +12,10 @@
  * Полка в памяти держит несколько проектов. На диске у корня проекта parent равен -1.
  * Одинаковая строка в словаре один раз.
  * Чтение базы заменяет индекс на кварк.
+ * Удаление. struct vol берётся g_slice_new0. GNode тоже слайс: его ставит g_node_new.
+ * tree_free снимает vol через g_slice_free, затем GNode через g_node_destroy.
+ * g_node_destroy сам vol не освобождает. Кварк остаётся в таблице.
+ * Узел, отданный другому дереву, tree_free не получает: его снимет корень нового дерева.
  *
  * Применение.
  * horizon_ask читает уже записанную полку и печатает первый каталог.
@@ -49,14 +53,19 @@ struct vol {
 	int ref;
 	double score;
 };
+struct dict {
+	GQuark *q;
+	int n, cap;
+};
+
 
 static GNode *node_new(GNode *parent, const char *name, const char *title, const char *tags)
 {
-	struct vol *v = g_new0(struct vol, 1);
+	struct vol *v = g_slice_new0(struct vol);
 	GNode *n;
-	v->name = g_quark_from_string(name ? name : "");
+	v->name  = g_quark_from_string(name ? name : "");
 	v->title = g_quark_from_string(title ? title : "");
-	v->tags = g_quark_from_string(tags ? tags : "");
+	v->tags  = g_quark_from_string(tags ? tags : "");
 	v->ref = -1;
 	n = g_node_new(v);
 	if (parent)
@@ -64,216 +73,43 @@ static GNode *node_new(GNode *parent, const char *name, const char *title, const
 	return n;
 }
 
-static char *trim(char *s)
+/* vol снимается, пока связи детей целы. Потом g_node_destroy снимает каркас GNode. */
+static void vols_free(GNode *n)
 {
-	char *e;
-	while (*s == ' ' || *s == '\t')
-		s++;
-	e = s + strlen(s);
-	while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
-		*--e = 0;
-	return s;
+	for (GNode *c = n->children; c; c = c->next)
+		vols_free(c);
+	if (n->data) {
+		g_slice_free(struct vol, n->data);
+		n->data = NULL;
+	}
 }
 
-static void split3(char *line, char **a, char **b, char **c)
+/* n NULL — ничего. Узел, уже отданный другому дереву, сюда не передавать. */
+static void tree_free(GNode *n)
 {
-	char *p1, *p2;
-	*a = line;
-	*b = "";
-	*c = "";
-	p1 = strchr(line, '|');
-	if (!p1)
+	if (!n)
 		return;
-	*p1 = 0;
-	*b = p1 + 1;
-	p2 = strchr(*b, '|');
-	if (!p2)
-		return;
-	*p2 = 0;
-	*c = p2 + 1;
-	*a = trim(*a);
-	*b = trim(*b);
-	*c = trim(*c);
+	vols_free(n);
+	g_node_destroy(n);
 }
 
-static GNode *load_towel(const char *path, double *k1, double *b)
-{
-	FILE *fp = fopen(path, "r");
-	char buf[1024];
-	GNode *root = NULL;
-	GNode *stack[32];
-	int i;
-	if (!fp)
-		return NULL;
-	*k1 = 1.2;
-	*b = 0.75;
-	for (i = 0; i < 32; i++)
-		stack[i] = NULL;
-	while (fgets(buf, sizeof buf, fp)) {
-		char *s = buf;
-		int spaces = 0;
-		char *name, *title, *tags, *dash;
-		while (*s == ' ') {
-			spaces++;
-			s++;
-		}
-		if (*s == '\n' || *s == 0 || *s == '\r')
-			continue;
-		if (strncmp(s, "k1:", 3) == 0) {
-			*k1 = atof(s + 3);
-			continue;
-		}
-		if (strncmp(s, "b:", 2) == 0) {
-			*b = atof(s + 2);
-			continue;
-		}
-		if (strncmp(s, "# проект ", sizeof("# проект ") - 1) == 0) {
-			split3(s + sizeof("# проект ") - 1, &name, &title, &tags);
-			root = node_new(NULL, name, title, tags);
-			stack[0] = root;
-			continue;
-		}
-		dash = s;
-		if (*dash != '-')
-			continue;
-		dash++;
-		if (*dash == ' ')
-			dash++;
-		split3(dash, &name, &title, &tags);
-		{
-			int depth = spaces / 2;
-			GNode *parent;
-			if (!root || depth < 0 || depth > 30)
-				continue;
-			parent = stack[depth];
-			if (!parent)
-				parent = root;
-			stack[depth + 1] = node_new(parent, name, title, tags);
-		}
-	}
-	fclose(fp);
-	return root;
-}
-
-struct dict {
-	GQuark *q;
-	int n, cap;
-};
-
-static int dict_add(struct dict *d, GQuark q)
-{
-	int i;
-	for (i = 0; i < d->n; i++) {
-		if (d->q[i] == q)
-			return i;
-	}
-	if (d->n == d->cap) {
-		d->cap = d->cap ? d->cap * 2 : 32;
-		d->q = g_realloc(d->q, (unsigned)d->cap * sizeof *d->q);
-	}
-	d->q[d->n] = q;
-	return d->n++;
-}
-
-static void number_pre(GNode *n, int *next)
-{
-	GNode *c;
-	((struct vol *)n->data)->ref = (*next)++;
-	for (c = n->children; c; c = c->next)
-		number_pre(c, next);
-}
-
-static int count_nodes(GNode *n)
-{
-	int k = 1;
+/**
+ * @brief Подсчитывает количество узлов в дереве.
+ * @param n Корень дерева.
+ * @return Количество узлов.
+ */
+static unsigned int count_nodes(GNode *n) {
+	unsigned int k = 0;
 	GNode *c;
 	for (c = n->children; c; c = c->next)
 		k += count_nodes(c);
-	return k;
+	return k+1;
 }
 
 static int shelf_node(GNode *n)
 {
 	const char *s = g_quark_to_string(((struct vol *)n->data)->name);
 	return s[0] == 0;
-}
-
-static void push_top(GNode *root, GNode **stack, int *sp)
-{
-	GNode *c;
-	if (shelf_node(root)) {
-		for (c = root->children; c; c = c->next)
-			if (*sp < 256)
-				stack[(*sp)++] = c;
-	} else if (*sp < 256)
-		stack[(*sp)++] = root;
-}
-
-
-static void write_pre(GNode *n, FILE *fp, struct dict *d)
-{
-	struct vol *v = n->data;
-	int pi = -1;
-	GNode *c;
-	if (n->parent && !shelf_node(n->parent))
-		pi = ((struct vol *)n->parent->data)->ref;
-	fprintf(fp, "%d %d %d %d %d\n", v->ref, pi,
-		dict_add(d, v->name), dict_add(d, v->title), dict_add(d, v->tags));
-	for (c = n->children; c; c = c->next)
-		write_pre(c, fp, d);
-}
-
-static int save_db(GNode *root, const char *path, double k1, double b)
-{
-	FILE *fp;
-	struct dict d = {0};
-	int next = 0;
-	GNode *stack[256];
-	int sp = 0;
-	GNode *c;
-	if (!root)
-		return -1;
-	if (shelf_node(root)) {
-		for (c = root->children; c; c = c->next)
-			number_pre(c, &next);
-	} else
-		number_pre(root, &next);
-	fp = fopen(path, "w");
-	if (!fp)
-		return -1;
-	fprintf(fp, "LUC1\n");
-	fprintf(fp, "k1 %.3f\n", k1);
-	fprintf(fp, "b %.3f\n", b);
-	/* словарь пишется после обхода узлов, сначала собираем кварки */
-	push_top(root, stack, &sp);
-	while (sp) {
-		GNode *n = stack[--sp];
-		struct vol *v = n->data;
-		dict_add(&d, v->name);
-		dict_add(&d, v->title);
-		dict_add(&d, v->tags);
-		for (n = n->children; n; n = n->next) {
-			if (sp < 256)
-				stack[sp++] = n;
-		}
-	}
-	fprintf(fp, "dict %d\n", d.n);
-	{
-		int i;
-		for (i = 0; i < d.n; i++)
-			fprintf(fp, "%d\t%s\n", i, g_quark_to_string(d.q[i]));
-	}
-	fprintf(fp, "nodes %d\n", next);
-	{
-		GNode *top[64];
-		int nt = 0, i;
-		push_top(root, top, &nt);
-		for (i = nt - 1; i >= 0; i--)
-			write_pre(top[i], fp, &d);
-	}
-	fclose(fp);
-	g_free(d.q);
-	return 0;
 }
 
 static GNode *load_db(const char *path)
@@ -283,16 +119,17 @@ static GNode *load_db(const char *path)
 	GQuark *qs = NULL;
 	GNode **byref = NULL;
 	int ndict = 0, nnodes = 0, i;
-	GNode *root = node_new(NULL, "", "", "");
+	GNode *root;
 	if (!fp)
 		return NULL;
 	if (!fgets(buf, sizeof buf, fp) || strncmp(buf, "LUC1", 4) != 0) {
 		fclose(fp);
 		return NULL;
 	}
+	root = node_new(NULL, "", "", "");
 	while (fgets(buf, sizeof buf, fp)) {
-		if (strncmp(buf, "dict ", 5) == 0) {
-			ndict = atoi(buf + 5);
+		if (strncmp(buf, "dict ", 5) == 0) {// одна запись - кварки для словаря
+			ndict = atoi(buf + 5);// число слов в словаре
 			qs = g_new0(GQuark, (unsigned)ndict);
 			for (i = 0; i < ndict; i++) {
 				int idx;
@@ -315,8 +152,6 @@ static GNode *load_db(const char *path)
 				pars[i] = -1;
 			for (i = 0; i < nnodes; i++) {
 				int ref, parent, name, title, tags;
-				struct vol *v;
-				GNode *n;
 				if (!fgets(buf, sizeof buf, fp))
 					break;
 				if (sscanf(buf, "%d %d %d %d %d", &ref, &parent, &name, &title, &tags) != 5)
@@ -325,21 +160,21 @@ static GNode *load_db(const char *path)
 					continue;
 				if (!qs || name >= ndict || title >= ndict || tags >= ndict)
 					continue;
-				v = g_new0(struct vol, 1);
+				struct vol *v = g_slice_new0(struct vol);
 				v->name = qs[name];
 				v->title = qs[title];
 				v->tags = qs[tags];
 				v->ref = ref;
-				n = g_node_new(v);
+				GNode *n = g_node_new(v);
+
 				byref[ref] = n;
 				pars[ref] = parent;
 			}
 			for (i = 0; i < nnodes; i++) {
 				GNode *n = byref[i];
-				int parent;
 				if (!n)
 					continue;
-				parent = pars[i];
+				int parent = pars[i];
 				if (parent >= 0 && parent < nnodes && byref[parent])
 					g_node_append(byref[parent], n);
 				else
@@ -349,28 +184,15 @@ static GNode *load_db(const char *path)
 		}
 	}
 	fclose(fp);
-	g_free(qs);
+	g_free(qs);// один словарь
 	g_free(byref);
 	return root;
 }
 
-static GNode *find_name(GNode *n, const char *name)
-{
-	GQuark q = g_quark_try_string(name);
-	GNode *c;
-	if (!n || q == 0)
-		return NULL;
-	if (((struct vol *)n->data)->name == q)
-		return n;
-	for (c = n->children; c; c = c->next) {
-		GNode *hit = find_name(c, name);
-		if (hit)
-			return hit;
-	}
-	return NULL;
+// Функция определена в r3_runtime.h
+static inline int _utf8_len(uint32_t ch) {
+    return ch>=0x80?__builtin_clz(~(ch<<24)): 1;
 }
-
-
 static int cp_len(const char *s)
 {
 	unsigned char c = (unsigned char)s[0];
@@ -384,25 +206,25 @@ static int cp_len(const char *s)
 		return 4;
 	return 1;
 }
-
-static int cp_alnum(uint32_t c)
+// \see gboolean g_unichar_isalpha (gunichar c)
+static int cp_isalnum(uint32_t c)
 {
 	if (c < 128)
-		return g_ascii_isalnum((int)c);
-	return c >= 0x0400 && c <= 0x04FF;
+		return g_ascii_isalnum((char)c);
+	return c >= 0x0400 && c <= 0x04FF;// поддержка кириллицы
 }
-
-static uint32_t cp_lower(uint32_t c)
+// \see gunichar g_unichar_tolower (gunichar c)
+static uint32_t cp_tolower(uint32_t c)
 {
 	if (c < 128)
 		return (uint32_t)g_ascii_tolower((int)c);
-	if (c >= 0x0410 && c <= 0x042F)
+	if (c >= 0x0410 && c <= 0x042F) // поддержка кириллицы
 		return c + 0x20;
-	if (c == 0x0401)
+	if (c == 0x0401) // 'Ё' -> 'ё'
 		return 0x0451;
 	return c;
 }
-
+// \see int g_unichar_to_utf8(gunichar c, char *outbuf);
 static int cp_put(uint32_t c, char *d)
 {
 	if (c < 0x80) {
@@ -429,7 +251,7 @@ static int next_span(const char *text, int *i, char *tmp, int ntmp)
 	while (text[*i]) {
 		int l = cp_len(text + *i);
 		uint32_t c = g_utf8_get_char(text + *i);
-		if (cp_alnum(c))
+		if (cp_isalnum(c))
 			break;
 		*i += l;
 	}
@@ -439,13 +261,13 @@ static int next_span(const char *text, int *i, char *tmp, int ntmp)
 		int l = cp_len(text + *i);
 		uint32_t c = g_utf8_get_char(text + *i);
 		int n;
-		if (!cp_alnum(c))
+		if (!cp_isalnum(c))
 			break;
-		c = cp_lower(c);
+		c = cp_tolower(c);
 		n = (c < 0x80) ? 1 : (c < 0x800) ? 2 : 3;
 		if (len + n >= ntmp) {
 			*i += l;
-			while (text[*i] && cp_alnum(g_utf8_get_char(text + *i)))
+			while (text[*i] && cp_isalnum(g_utf8_get_char(text + *i)))
 				*i += cp_len(text + *i);
 			return 0;
 		}
@@ -685,11 +507,222 @@ int horizon_ask(const char *db, const char *word)
 			if (sp < 256)
 				stack[sp++] = n;
 	}
-	if (best <= 0)
+	if (best <= 0) {
+		tree_free(root);
 		return 1;
+	}
 	print_top(root, 1);
 	fflush(stdout);
+	tree_free(root);
 	return 0;
+}
+#ifdef HORIZON_DB_MAIN
+
+static int dict_add(struct dict *d, GQuark q)
+{
+	int i;
+	for (i = 0; i < d->n; i++) {
+		if (d->q[i] == q)
+			return i;
+	}
+	if (d->n == d->cap) {
+		d->cap = d->cap ? d->cap * 2 : 32;
+		d->q = g_realloc(d->q, (unsigned)d->cap * sizeof *d->q);
+	}
+	d->q[d->n] = q;
+	return d->n++;
+}
+
+static void number_pre(GNode *n, int *next)
+{
+	GNode *c;
+	((struct vol *)n->data)->ref = (*next)++;
+	for (c = n->children; c; c = c->next)
+		number_pre(c, next);
+}
+
+static void push_top(GNode *root, GNode **stack, int *sp)
+{
+	GNode *c;
+	if (shelf_node(root)) {
+		for (c = root->children; c; c = c->next)
+			if (*sp < 256)
+				stack[(*sp)++] = c;
+	} else if (*sp < 256)
+		stack[(*sp)++] = root;
+}
+
+
+static void write_pre(GNode *n, FILE *fp, struct dict *d)
+{
+	struct vol *v = n->data;
+	int pi = -1;
+	GNode *c;
+	if (n->parent && !shelf_node(n->parent))
+		pi = ((struct vol *)n->parent->data)->ref;
+	fprintf(fp, "%d %d %d %d %d\n", v->ref, pi,
+		dict_add(d, v->name), dict_add(d, v->title), dict_add(d, v->tags));
+	for (c = n->children; c; c = c->next)
+		write_pre(c, fp, d);
+}
+
+static int save_db(GNode *root, const char *path, double k1, double b)
+{
+	FILE *fp;
+	struct dict d = {0};
+	int next = 0;
+	GNode *stack[256];
+	int sp = 0;
+	GNode *c;
+	if (!root)
+		return -1;
+	if (shelf_node(root)) {
+		for (c = root->children; c; c = c->next)
+			number_pre(c, &next);
+	} else
+		number_pre(root, &next);
+	fp = fopen(path, "w");
+	if (!fp)
+		return -1;
+	fprintf(fp, "LUC1\n");
+	fprintf(fp, "k1 %.3f\n", k1);
+	fprintf(fp, "b %.3f\n", b);
+	/* словарь пишется после обхода узлов, сначала собираем кварки */
+	push_top(root, stack, &sp);
+	while (sp) {
+		GNode *n = stack[--sp];
+		struct vol *v = n->data;
+		dict_add(&d, v->name);
+		dict_add(&d, v->title);
+		dict_add(&d, v->tags);
+		for (n = n->children; n; n = n->next) {
+			if (sp < 256)
+				stack[sp++] = n;
+		}
+	}
+	fprintf(fp, "dict %d\n", d.n);
+	{
+		int i;
+		for (i = 0; i < d.n; i++)
+			fprintf(fp, "%d\t%s\n", i, g_quark_to_string(d.q[i]));
+	}
+	fprintf(fp, "nodes %d\n", next);
+	{
+		GNode *top[64];
+		int nt = 0, i;
+		push_top(root, top, &nt);
+		for (i = nt - 1; i >= 0; i--)
+			write_pre(top[i], fp, &d);
+	}
+	fclose(fp);
+	g_free(d.q);
+	return 0;
+}
+
+static char *trim(char *s)
+{
+	char *e;
+	while (g_ascii_isspace(*s))
+		s++;
+	e = s + strlen(s);
+	while (e > s && g_ascii_isspace(e[-1]))
+		*--e = 0;
+	return s;
+}
+
+static void split3(char *line, char **a, char **b, char **c)
+{
+	char *p1, *p2;
+	*a = line;
+	*b = "";
+	*c = "";
+	p1 = strchr(line, '|');
+	if (p1){
+		*p1 = 0;
+		*b = p1 + 1;
+		p2 = strchr(*b, '|');
+		if (p2) {
+			*p2 = 0;
+			*c = p2 + 1;
+			*c = trim(*c);
+		}
+		*b = trim(*b);
+	}
+	*a = trim(*a);
+}
+
+static GNode *load_towel(const char *path, double *k1, double *b)
+{
+	FILE *fp = fopen(path, "r");
+	char buf[1024];
+	GNode *root = NULL;
+	GNode *stack[32];
+	int i;
+	if (!fp)
+		return NULL;
+	*k1 = 1.2;
+	*b = 0.75;
+	for (i = 0; i < 32; i++)
+		stack[i] = NULL;
+	while (fgets(buf, sizeof buf, fp)) {
+		char *s = buf;
+		int spaces = 0;
+		char *name, *title, *tags, *dash;
+		while (*s == ' ') {
+			spaces++;
+			s++;
+		}
+		if (*s == '\n' || *s == 0 || *s == '\r')
+			continue;
+		if (strncmp(s, "k1:", 3) == 0) {
+			*k1 = atof(s + 3);
+			continue;
+		}
+		if (strncmp(s, "b:", 2) == 0) {
+			*b = atof(s + 2);
+			continue;
+		}
+		if (strncmp(s, "# проект ", sizeof("# проект ") - 1) == 0) {
+			split3(s + sizeof("# проект ") - 1, &name, &title, &tags);
+			root = node_new(NULL, name, title, tags);
+			stack[0] = root;
+			continue;
+		}
+		dash = s;
+		if (*dash != '-')
+			continue;
+		dash++;
+		if (*dash == ' ')
+			dash++;
+		split3(dash, &name, &title, &tags);
+		{
+			int depth = spaces / 2;
+			GNode *parent;
+			if (!root || depth < 0 || depth > 30)
+				continue;
+			parent = stack[depth];
+			if (!parent)
+				parent = root;
+			stack[depth + 1] = node_new(parent, name, title, tags);
+		}
+	}
+	fclose(fp);
+	return root;
+}
+static GNode *find_name(GNode *n, const char *name)
+{
+	GQuark q = g_quark_try_string(name);
+	GNode *c;
+	if (!n || q == 0)
+		return NULL;
+	if (((struct vol *)n->data)->name == q)
+		return n;
+	for (c = n->children; c; c = c->next) {
+		GNode *hit = find_name(c, name);
+		if (hit)
+			return hit;
+	}
+	return NULL;
 }
 
 static GNode *child_named(GNode *parent, GQuark name)
@@ -737,7 +770,6 @@ static void merge_project(GNode *shelf, GNode *project)
 	else
 		merge_towel(m, project);
 }
-
 static int expect_parent(GNode *root, const char *name, const char *parent)
 {
 	GNode *n = find_name(root, name);
@@ -779,7 +811,6 @@ static int keep_absent(const char *towel, const char *src)
 	}
 	return 0;
 }
-
 static int score_only_fpga(GNode *root)
 {
 	int N = (int)count_nodes(root);
@@ -825,7 +856,6 @@ static int score_only_fpga(GNode *root)
 	return bad;
 }
 
-#ifdef HORIZON_DB_MAIN
 int main(int argc, char **argv)
 {
 	double k1, b;
