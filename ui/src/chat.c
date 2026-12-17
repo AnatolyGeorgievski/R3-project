@@ -151,6 +151,19 @@ GtkWidget *chat_widget(Chat *chat)
     return chat->pane;
 }
 
+void chat_clear(Chat *chat)
+{
+    GList *rows;
+    GList *p;
+
+    if (!chat)
+        return;
+    rows = gtk_container_get_children(GTK_CONTAINER(chat->list));
+    for (p = rows; p; p = p->next)
+        gtk_container_remove(GTK_CONTAINER(chat->list), p->data);
+    g_list_free(rows);
+}
+
 void chat_add(Chat *chat, const char *from, const char *time, const char *text, int outgoing)
 {
     GtkWidget *bubble;

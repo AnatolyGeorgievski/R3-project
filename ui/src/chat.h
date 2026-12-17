@@ -12,6 +12,7 @@ typedef struct Chat Chat;
 Chat *chat_new(void);
 GtkWidget *chat_widget(Chat *chat);
 void chat_add(Chat *chat, const char *from, const char *time, const char *text, int outgoing);
+void chat_clear(Chat *chat);
 
 /* Строка jsonl: {"from","time","text"} и необязательное "out": true|false.
  * Буфер на время разбора можно портить по переводам строки, потом он цел. */

@@ -10,7 +10,10 @@
 extern volatile int proc_runing;
 
 volatile int chat_flag;
+volatile int chat_seq;
 struct chat_note *chat_notes;
+struct chat_res *chat_resources;
+char chat_pick[512];
 
 void project_thread_stop(void)
 {
@@ -131,6 +134,21 @@ static int bubble_text(GString *buf, JsonNode *msg)
 }
 
 static struct chat_note *note_tail;
+static char chat_open[256];
+
+static void notes_clear(void)
+{
+    while (chat_notes) {
+        struct chat_note *n = chat_notes;
+
+        chat_notes = n->next;
+        g_free(n->from);
+        g_free(n->when);
+        g_free(n->text);
+        g_free(n);
+    }
+    note_tail = NULL;
+}
 
 static void chat_show(const char *me, JsonNode *msg)
 {
@@ -192,6 +210,80 @@ static void journal_show(const char *me, char *text)
     }
 }
 
+static void resources_take(JsonNode *root)
+{
+    JsonNode *result = json_object_get(root, g_quark_from_static_string("result"));
+    GSList *list;
+    struct chat_res *tail = NULL;
+
+    if (!result)
+        return;
+    list = json_object_get_array(result, g_quark_from_static_string("resources"));
+    for (; list; list = list->next) {
+        JsonNode *item = list->data;
+        struct chat_res *row = g_new0(struct chat_res, 1);
+
+        row->name = g_strdup(json_object_get_string(item, g_quark_from_static_string("name"), ""));
+        row->uri = g_strdup(json_object_get_string(item, g_quark_from_static_string("uri"), ""));
+        row->mime = g_strdup(json_object_get_string(item, g_quark_from_static_string("mimeType"), ""));
+        if (tail)
+            tail->next = row;
+        else
+            chat_resources = row;
+        tail = row;
+    }
+}
+
+static void choose_journal(const char *chat, char *dst, size_t n)
+{
+    char want[160];
+    struct chat_res *r;
+    struct chat_res *first = NULL;
+
+    snprintf(want, sizeof want, "coord://%s/journal", chat && chat[0] ? chat : "default");
+    for (r = chat_resources; r; r = r->next) {
+        if (!r->uri || !strstr(r->uri, "/journal"))
+            continue;
+        if (!first)
+            first = r;
+        if (strcmp(r->uri, want) == 0) {
+            snprintf(dst, n, "%s", r->uri);
+            return;
+        }
+    }
+    snprintf(dst, n, "%s", first && first->uri ? first->uri : want);
+}
+
+static const char *journal_text(JsonNode *root);
+
+static int journal_load(const char *host, const char *port, const char *path,
+                        const char *auth, const char *uri, const char *me, GString *resp)
+{
+    char body[512];
+    JsonNode *root;
+    char *text = NULL;
+    const char *got;
+
+    notes_clear();
+    snprintf(chat_open, sizeof chat_open, "%s", uri ? uri : "");
+    snprintf(body, sizeof body,
+             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"%s\"}}",
+             uri);
+    if (mcp_post(host, port, path, auth, body, resp) != 0)
+        return -1;
+    root = json_value(resp->str, NULL, NULL);
+    got = root ? journal_text(root) : NULL;
+    if (got) {
+        text = g_strdup(got);
+        json_unescape_inline(text, (size_t)-1);
+    }
+    json_free(root);
+    if (text && text[0])
+        journal_show(me, text);
+    g_free(text);
+    return 0;
+}
+
 static const char *journal_text(JsonNode *root)
 {
     JsonNode *result = json_object_get(root, g_quark_from_static_string("result"));
@@ -213,62 +305,69 @@ void *project_thread(void *start)
     char host[128];
     char port[8];
     char auth[320];
-    char body[160];
+    char open_uri[256];
     const char *path = "/";
-    const char *chat;
-    GString *resp;
+    GString *resp = NULL;
     const char *init =
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
         "\"params\":{\"protocolVersion\":\"2025-11-25\","
         "\"capabilities\":{},"
         "\"clientInfo\":{\"name\":\"project-ui\",\"version\":\"1.0\"}}}";
+    const char *list =
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}";
 
     chat_flag = 0;
     if (ps->url == NULL || mcp_split(ps->url, host, sizeof host, port, sizeof port, &path) != 0) {
         chat_flag = CHAT_FAIL;
     } else {
         bearer_load(auth, sizeof auth);
-        chat = ps->chat && ps->chat[0] ? ps->chat : "default";
         resp = g_string_sized_new(4096);
-        if (mcp_post(host, port, path, auth, init, resp) != 0) {
+        if (mcp_post(host, port, path, auth, init, resp) != 0
+            || mcp_post(host, port, path, auth, list, resp) != 0) {
             chat_flag = CHAT_FAIL;
         } else {
-            snprintf(body, sizeof body,
-                     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/read\","
-                     "\"params\":{\"uri\":\"coord://%s/journal\"}}", chat);
-            if (mcp_post(host, port, path, auth, body, resp) != 0) {
-                chat_flag = CHAT_FAIL;
-            } else {
-                JsonNode *root = json_value(resp->str, NULL, NULL);
-                char *text = NULL;
-                const char *got = root ? journal_text(root) : NULL;
+            JsonNode *root = json_value(resp->str, NULL, NULL);
 
-                if (got) {
-                    text = g_strdup(got);
-                    json_unescape_inline(text, (size_t)-1);
-                }
-                json_free(root);
-                if (text && text[0]) {
-                    journal_show(ps->name, text);
-                    g_free(text);
-                    chat_flag = chat_notes ? CHAT_READY : CHAT_EMPTY;
-                } else {
-                    chat_flag = CHAT_EMPTY;
-                }
-            }
+            if (root)
+                resources_take(root);
+            json_free(root);
+            choose_journal(ps->chat, open_uri, sizeof open_uri);
+            if (journal_load(host, port, path, auth, open_uri, ps->name, resp) != 0)
+                chat_flag = CHAT_FAIL;
+            else
+                chat_flag = chat_notes ? CHAT_READY : CHAT_EMPTY;
+            chat_seq++;
         }
-        g_string_free(resp, TRUE);
     }
 
-    while (proc_runing)
+    while (proc_runing && resp) {
+        if (chat_flag & CHAT_PICK) {
+            char uri[512];
+
+            snprintf(uri, sizeof uri, "%s", chat_pick);
+            chat_flag &= ~CHAT_PICK;
+            if (strstr(uri, "/journal")
+                && journal_load(host, port, path, auth, uri, ps->name, resp) == 0) {
+                chat_flag = (chat_flag & CHAT_PICK) | (chat_notes ? CHAT_READY : CHAT_EMPTY);
+                chat_seq++;
+            }
+        }
         g_usleep(200 * 1000);
+    }
+    if (resp)
+        g_string_free(resp, TRUE);
     return NULL;
 }
 
 void chat_dump(void)
 {
+    struct chat_res *r;
     struct chat_note *n;
 
+    for (r = chat_resources; r; r = r->next)
+        printf("tree %s %s %s\n", r->name ? r->name : "", r->uri ? r->uri : "", r->mime ? r->mime : "");
+    if (chat_open[0])
+        printf("open %s\n", chat_open);
     if (chat_flag & CHAT_FAIL) {
         printf("fail\n");
         return;

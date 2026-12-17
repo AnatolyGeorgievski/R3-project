@@ -13,7 +13,25 @@ struct Resource {
     GtkTreeStore *store;
     GtkWidget *view;
     GtkWidget *scroll;
+    void (*pick)(const char *uri, gpointer user);
+    gpointer pick_user;
 };
+
+static void resource_row(GtkTreeView *view, GtkTreePath *path, GtkTreeViewColumn *col, gpointer user)
+{
+    Resource *res = user;
+    GtkTreeIter iter;
+    char *uri = NULL;
+
+    (void)view;
+    (void)col;
+    if (!gtk_tree_model_get_iter(GTK_TREE_MODEL(res->store), &iter, path))
+        return;
+    gtk_tree_model_get(GTK_TREE_MODEL(res->store), &iter, RESOURCE_URI, &uri, -1);
+    if (res->pick && uri)
+        res->pick(uri, res->pick_user);
+    g_free(uri);
+}
 
 static gboolean resource_find(GtkTreeModel *model, GtkTreeIter *parent, const char *uri, GtkTreeIter *out)
 {
@@ -97,6 +115,15 @@ Resource *resource_new(void)
 GtkWidget *resource_widget(Resource *res)
 {
     return res->scroll;
+}
+
+void resource_on_pick(Resource *res, void (*fn)(const char *uri, gpointer user), gpointer user)
+{
+    if (!res)
+        return;
+    res->pick = fn;
+    res->pick_user = user;
+    g_signal_connect(res->view, "row-activated", G_CALLBACK(resource_row), res);
 }
 
 void resource_clear(Resource *res)

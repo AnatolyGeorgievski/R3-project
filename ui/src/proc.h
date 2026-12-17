@@ -8,7 +8,8 @@ enum {
 	CHAT_READY = 4,
 	CHAT_MINE  = 8,
 	CHAT_FILE  = 16,
-	CHAT_IMAGE = 32
+	CHAT_IMAGE = 32,
+	CHAT_PICK  = 64
 };
 
 struct chat_note {
@@ -26,8 +27,18 @@ struct ProcStart {
 	const char *name; /* своё имя: флаг CHAT_MINE */
 };
 
+struct chat_res {
+	char *name;
+	char *uri;
+	char *mime;
+	struct chat_res *next;
+};
+
 extern volatile int chat_flag;
+extern volatile int chat_seq;
 extern struct chat_note *chat_notes;
+extern struct chat_res *chat_resources;
+extern char chat_pick[512];
 
 void *project_thread(void *start);
 void project_thread_stop(void);

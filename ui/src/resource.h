@@ -11,5 +11,6 @@ Resource *resource_new(void);
 GtkWidget *resource_widget(Resource *res);
 void resource_clear(Resource *res);
 void resource_add(Resource *res, const char *name, const char *uri, const char *mime);
+void resource_on_pick(Resource *res, void (*fn)(const char *uri, gpointer user), gpointer user);
 
 #endif

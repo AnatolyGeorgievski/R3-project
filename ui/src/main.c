@@ -90,13 +90,30 @@ static GOptionEntry entries[] =
 #include <gtk/gtk.h>
 #include "hall.h"
 #include "chat.h"
+#include "resource.h"
+static int chat_seen;
+
+static void chat_pick_uri(const char *uri, gpointer user)
+{
+    (void)user;
+    if (!uri || (chat_flag & CHAT_PICK))
+        return;
+    snprintf(chat_pick, sizeof chat_pick, "%s", uri);
+    chat_flag |= CHAT_PICK;
+}
+
 static gboolean chat_on_flag(gpointer data)
 {
     Hall *hall = data;
+    struct chat_res *r;
     struct chat_note *n;
 
-    if (!(chat_flag & (CHAT_READY | CHAT_EMPTY | CHAT_FAIL)))
+    if (chat_seq == chat_seen)
         return TRUE;
+    chat_seen = chat_seq;
+    for (r = chat_resources; r; r = r->next)
+        resource_add(hall_resource(hall), r->name, r->uri, r->mime);
+    chat_clear(hall_chat(hall));
     for (n = chat_notes; n; n = n->next)
         chat_add(hall_chat(hall), n->from, n->when, n->text, n->flags & CHAT_MINE);
     if (chat_flag & CHAT_FAIL)
@@ -105,7 +122,7 @@ static gboolean chat_on_flag(gpointer data)
         hall_post(hall, "чат: пусто");
     else
         hall_post(hall, "чат прочитан");
-    return FALSE;
+    return TRUE;
 }
 #endif
 #define TAG(name) g_quark_from_static_string(#name)
@@ -164,6 +181,7 @@ int main(int argc, char **argv)
     }
     GtkWidget *window = hall_window(hall);
     gtk_widget_show_all(window);
+    resource_on_pick(hall_resource(hall), chat_pick_uri, NULL);
     g_timeout_add(200, chat_on_flag, hall);
 
     proc_runing = 1;
