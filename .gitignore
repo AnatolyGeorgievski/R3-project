@@ -10,3 +10,6 @@ rag-pages
 *.store
 ui/project-ui
 ui/project-ui.exe
+
+# локальный прогон coord в каталоге проекта
+default/
