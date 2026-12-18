@@ -92,6 +92,7 @@ static GOptionEntry entries[] =
 #include "chat.h"
 #include "resource.h"
 static int chat_seen;
+static int status_seen;
 
 static void chat_pick_uri(const char *uri, gpointer user)
 {
@@ -108,6 +109,11 @@ static gboolean chat_on_flag(gpointer data)
     struct chat_res *r;
     struct chat_note *n;
 
+    if (chat_status_seq != status_seen) {
+        status_seen = chat_status_seq;
+        if (chat_status[0])
+            hall_post(hall, chat_status);
+    }
     if (chat_seq == chat_seen)
         return TRUE;
     chat_seen = chat_seq;
@@ -116,6 +122,11 @@ static gboolean chat_on_flag(gpointer data)
     chat_clear(hall_chat(hall));
     for (n = chat_notes; n; n = n->next)
         chat_add(hall_chat(hall), n->from, n->when, n->text, n->flags & CHAT_MINE);
+    if (hall_svg(hall)) {
+        char *base = g_path_get_basename(hall_svg(hall));
+        chat_add_svg(hall_chat(hall), "схема", "", base, hall_svg(hall), 0);
+        g_free(base);
+    }
     if (chat_flag & CHAT_FAIL)
         hall_post(hall, "чат: журнал не прочитан");
     else if (chat_flag & CHAT_EMPTY)
@@ -163,14 +174,19 @@ int main(int argc, char **argv)
         return -1;
     }
     const char *mcp_url = NULL;
+    const char *auth = NULL;
     const char *chat = json_get_string(config->value.list, TAG(chat), "default");
     const char *name = json_get_string(config->value.list, TAG(name), "");
     JsonNode *servers = json_object_get(manifest, g_quark_from_static_string("mcpServers"));
     if (servers && servers->type == JSON_OBJECT && servers->value.list) {
         JsonNode *srv = servers->value.list->data;
+        JsonNode *headers = json_object_get(srv, g_quark_from_static_string("headers"));
+
         mcp_url = json_object_get_string(srv, g_quark_from_static_string("url"), NULL);
+        if (headers && headers->type == JSON_OBJECT)
+            auth = json_object_get_string(headers, g_quark_from_static_string("Authorization"), NULL);
     }
-    ProcStart start = { .url = mcp_url, .chat = chat, .name = name };
+    ProcStart start = { .url = mcp_url, .auth = auth, .chat = chat, .name = name };
 
 #ifndef PROJECT_CLI
     gtk_init(&argc, &argv);

@@ -3,6 +3,7 @@
 #include "json.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <glib.h>
@@ -14,6 +15,18 @@ volatile int chat_seq;
 struct chat_note *chat_notes;
 struct chat_res *chat_resources;
 char chat_pick[512];
+char chat_status[160];
+volatile int chat_status_seq;
+static char chat_draft[8192];
+
+int chat_queue(const char *text)
+{
+    if (!text || !text[0] || (chat_flag & CHAT_SEND))
+        return -1;
+    snprintf(chat_draft, sizeof chat_draft, "%s", text);
+    chat_flag |= CHAT_SEND;
+    return 0;
+}
 
 void project_thread_stop(void)
 {
@@ -59,12 +72,35 @@ static int mcp_split(const char *url, char *host, size_t host_n, char *port, siz
     return 0;
 }
 
+static int http_status(const struct http_conn *c)
+{
+    const char *s;
+    const char *sp;
+
+    if (!c || !c->resp)
+        return 0;
+    s = c->resp->str;
+    if (strncmp(s, "HTTP/", 5) != 0)
+        return 0;
+    sp = strchr(s, ' ');
+    return sp ? atoi(sp + 1) : 0;
+}
+
 static void bearer_load(char *dst, size_t n)
 {
-    FILE *fp = fopen("/etc/lucien/mcp.key", "r");
+    const char *env = getenv("MCP_BEARER");
+    FILE *fp;
     char raw[256];
 
     dst[0] = 0;
+    if (env && env[0]) {
+        if (strncmp(env, "Bearer ", 7) == 0)
+            snprintf(dst, n, "%s", env);
+        else
+            snprintf(dst, n, "Bearer %s", env);
+        return;
+    }
+    fp = fopen("/etc/lucien/mcp.key", "r");
     if (!fp)
         return;
     if (fgets(raw, sizeof raw, fp)) {
@@ -88,7 +124,8 @@ static int mcp_post(const char *host, const char *port, const char *path,
     http_header(&conn, "MCP-Protocol-Version", "2025-11-25");
     if (auth && auth[0])
         http_header(&conn, "Authorization", auth);
-    if (http_post(&conn, path, "application/json", body, strlen(body)) != 0) {
+    if (http_post(&conn, path, "application/json", body, strlen(body)) != 0
+        || http_status(&conn) != 200) {
         http_close(&conn);
         return -1;
     }
@@ -256,6 +293,39 @@ static void choose_journal(const char *chat, char *dst, size_t n)
 
 static const char *journal_text(JsonNode *root);
 
+static void status_set(const char *text)
+{
+    snprintf(chat_status, sizeof chat_status, "%s", text ? text : "");
+    chat_status_seq++;
+}
+
+static int coord_post_send(const char *host, const char *port, const char *path,
+                           const char *auth, const char *project, const char *name,
+                           const char *text, GString *resp)
+{
+    GString *body = g_string_sized_new(256);
+    int rc;
+
+    g_string_append(body,
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\","
+        "\"params\":{\"name\":\"coord\",\"arguments\":{\"$1\":\"post\",\"p\":\"");
+    json_escape_append(body, project && project[0] ? project : "default",
+        strlen(project && project[0] ? project : "default"));
+    g_string_append(body, "\",\"r\":\"user\",\"n\":\"");
+    json_escape_append(body, name ? name : "", strlen(name ? name : ""));
+    g_string_append(body, "\",\"c\":\"");
+    json_escape_append(body, text ? text : "", strlen(text ? text : ""));
+    g_string_append(body, "\"}}}");
+    rc = mcp_post(host, port, path, auth, body->str, resp);
+    if (rc == 0 && (!resp->str || !strstr(resp->str, "status: ok")))
+        rc = -1;
+    g_string_free(body, TRUE);
+    return rc;
+}
+
+static char *journal_seen;
+
+/* 0 — текст новый, заметки пересобраны. 1 — тот же журнал. -1 — нет ответа. */
 static int journal_load(const char *host, const char *port, const char *path,
                         const char *auth, const char *uri, const char *me, GString *resp)
 {
@@ -263,9 +333,11 @@ static int journal_load(const char *host, const char *port, const char *path,
     JsonNode *root;
     char *text = NULL;
     const char *got;
+    int same_uri;
 
-    notes_clear();
-    snprintf(chat_open, sizeof chat_open, "%s", uri ? uri : "");
+    if (!uri || !uri[0])
+        return -1;
+    same_uri = chat_open[0] && strcmp(chat_open, uri) == 0;
     snprintf(body, sizeof body,
              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"%s\"}}",
              uri);
@@ -278,9 +350,18 @@ static int journal_load(const char *host, const char *port, const char *path,
         json_unescape_inline(text, (size_t)-1);
     }
     json_free(root);
-    if (text && text[0])
-        journal_show(me, text);
-    g_free(text);
+    if (!text)
+        text = g_strdup("");
+    if (same_uri && journal_seen && strcmp(text, journal_seen) == 0) {
+        g_free(text);
+        return 1;
+    }
+    g_free(journal_seen);
+    journal_seen = text;
+    snprintf(chat_open, sizeof chat_open, "%s", uri);
+    notes_clear();
+    if (journal_seen[0])
+        journal_show(me, journal_seen);
     return 0;
 }
 
@@ -308,6 +389,7 @@ void *project_thread(void *start)
     char open_uri[256];
     const char *path = "/";
     GString *resp = NULL;
+    gint64 next_poll = 0;
     const char *init =
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
         "\"params\":{\"protocolVersion\":\"2025-11-25\","
@@ -320,7 +402,10 @@ void *project_thread(void *start)
     if (ps->url == NULL || mcp_split(ps->url, host, sizeof host, port, sizeof port, &path) != 0) {
         chat_flag = CHAT_FAIL;
     } else {
-        bearer_load(auth, sizeof auth);
+        if (ps->auth && ps->auth[0])
+            snprintf(auth, sizeof auth, "%s", ps->auth);
+        else
+            bearer_load(auth, sizeof auth);
         resp = g_string_sized_new(4096);
         if (mcp_post(host, port, path, auth, init, resp) != 0
             || mcp_post(host, port, path, auth, list, resp) != 0) {
@@ -332,24 +417,67 @@ void *project_thread(void *start)
                 resources_take(root);
             json_free(root);
             choose_journal(ps->chat, open_uri, sizeof open_uri);
-            if (journal_load(host, port, path, auth, open_uri, ps->name, resp) != 0)
+            if (journal_load(host, port, path, auth, open_uri, ps->name, resp) < 0)
                 chat_flag = CHAT_FAIL;
             else
                 chat_flag = chat_notes ? CHAT_READY : CHAT_EMPTY;
             chat_seq++;
+            next_poll = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
         }
     }
 
     while (proc_runing && resp) {
+        int busy = 0;
+
+        if (chat_flag & CHAT_SEND) {
+            char text[sizeof chat_draft];
+            const char *uri = chat_open[0] ? chat_open : open_uri;
+            int rc;
+
+            snprintf(text, sizeof text, "%s", chat_draft);
+            chat_flag &= ~CHAT_SEND;
+            busy = 1;
+            rc = coord_post_send(host, port, path, auth, ps->chat, ps->name, text, resp) == 0
+                ? journal_load(host, port, path, auth, uri, ps->name, resp) : -1;
+            if (rc >= 0) {
+                chat_flag = (chat_flag & (CHAT_PICK | CHAT_SEND))
+                    | (chat_notes ? CHAT_READY : CHAT_EMPTY);
+                if (rc == 0)
+                    chat_seq++;
+                next_poll = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+            } else {
+                status_set("отправка не прошла");
+            }
+        }
         if (chat_flag & CHAT_PICK) {
             char uri[512];
+            int rc;
 
             snprintf(uri, sizeof uri, "%s", chat_pick);
             chat_flag &= ~CHAT_PICK;
-            if (strstr(uri, "/journal")
-                && journal_load(host, port, path, auth, uri, ps->name, resp) == 0) {
-                chat_flag = (chat_flag & CHAT_PICK) | (chat_notes ? CHAT_READY : CHAT_EMPTY);
+            busy = 1;
+            if (strstr(uri, "/journal")) {
+                rc = journal_load(host, port, path, auth, uri, ps->name, resp);
+                if (rc >= 0) {
+                    chat_flag = (chat_flag & (CHAT_PICK | CHAT_SEND))
+                        | (chat_notes ? CHAT_READY : CHAT_EMPTY);
+                    if (rc == 0)
+                        chat_seq++;
+                    next_poll = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+                }
+            }
+        }
+        if (!busy && g_get_monotonic_time() >= next_poll) {
+            const char *uri = chat_open[0] ? chat_open : open_uri;
+            int rc = journal_load(host, port, path, auth, uri, ps->name, resp);
+
+            next_poll = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+            if (rc == 0) {
+                chat_flag = (chat_flag & (CHAT_PICK | CHAT_SEND))
+                    | (chat_notes ? CHAT_READY : CHAT_EMPTY);
                 chat_seq++;
+            } else if (rc < 0) {
+                status_set("чат: журнал не прочитан");
             }
         }
         g_usleep(200 * 1000);

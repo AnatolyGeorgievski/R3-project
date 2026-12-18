@@ -36,9 +36,9 @@ vpath %.c src:$(R3LIB):$(R3NET):$(R3APP)
 
 PKG ?= pkg-config
 CFLAGS  = -std=gnu11
-CFLAGS += -Isrc $(shell $(PKG) --cflags gtk+-3.0) -I$(R3LIB) -I$(R3NET) -I$(R3APP)
+CFLAGS += -Isrc $(shell $(PKG) --cflags gtk+-3.0 librsvg-2.0) -I$(R3LIB) -I$(R3NET) -I$(R3NET)/../include -I$(R3APP)
 # -Wl,--allow-multiple-definition 
-LDFLAGS = -s -pthread $(shell $(PKG) --libs gtk+-3.0)
+LDFLAGS = -s -pthread $(shell $(PKG) --libs gtk+-3.0 librsvg-2.0)
 
 ifeq ($(UNAME),Msys)
 LDFLAGS += -lws2_32
@@ -49,7 +49,7 @@ endif
 
 # Только то, что окну нужно из R3-lib. Остальное в архив не входит.
 LIB_SRC = json.c h128.c xxh64.c
-SRC     = main.c hall.c chat.c resource.c proc.c http_app.c tcp_driver.c
+SRC     = main.c hall.c chat.c resource.c sheet.c proc.c http_app.c tcp_driver.c
 
 ifeq ($(UNAME),Msys)
 OUTPUT = project-ui.exe
@@ -67,6 +67,9 @@ APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))
 all: static $(OUTPUT)
 
 # Тот же опрос, без GTK. Печатает флаги и текст обмена.
+ifeq ($(UNAME),Msys)
+CLI_LIBS = -lws2_32
+endif
 cli:
 	mkdir -p $(OBJDIR)
 	$(CC) -DPROJECT_CLI -D_GNU_SOURCE -std=gnu11 \
@@ -74,7 +77,7 @@ cli:
 		-o $(OBJDIR)/project-chat \
 		src/main.c src/proc.c $(R3APP)/http_app.c $(R3NET)/tcp_driver.c \
 		$(R3LIB)/json.c $(R3LIB)/h128.c $(R3LIB)/xxh64.c \
-		-pthread $(shell $(PKG) --libs glib-2.0)
+		-pthread $(shell $(PKG) --libs glib-2.0) $(CLI_LIBS)
 
 static: $(LIB_STATIC)
 

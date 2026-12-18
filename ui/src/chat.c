@@ -1,8 +1,9 @@
 #include "chat.h"
+#include "sheet.h"
 #include "json.h"
+#include "proc.h"
 
 #include <string.h>
-#include <time.h>
 
 static const char *CHAT_CSS =
     ".chat-list { background-color: #f0f2f5; }"
@@ -26,6 +27,8 @@ struct Chat {
     GtkWidget *scroll;
     GtkWidget *list;
     GtkWidget *input;
+    void (*open_svg)(const char *path, gpointer user);
+    gpointer open_data;
 };
 
 static void chat_css(void)
@@ -75,9 +78,6 @@ static void chat_submit(GtkTextView *view, Chat *chat)
     GtkTextIter start;
     GtkTextIter end;
     char *text;
-    char when[8];
-    time_t now = time(NULL);
-    struct tm local = *localtime(&now);
 
     gtk_text_buffer_get_bounds(buf, &start, &end);
     text = gtk_text_buffer_get_text(buf, &start, &end, FALSE);
@@ -85,8 +85,11 @@ static void chat_submit(GtkTextView *view, Chat *chat)
         g_free(text);
         return;
     }
-    strftime(when, sizeof when, "%H:%M", &local);
-    chat_add(chat, "я", when, text, 1);
+    (void)chat;
+    if (chat_queue(text) != 0) {
+        g_free(text);
+        return;
+    }
     gtk_text_buffer_set_text(buf, "", -1);
     g_free(text);
 }
@@ -164,7 +167,26 @@ void chat_clear(Chat *chat)
     g_list_free(rows);
 }
 
-void chat_add(Chat *chat, const char *from, const char *time, const char *text, int outgoing)
+void chat_on_svg(Chat *chat, void (*fn)(const char *path, gpointer user), gpointer user)
+{
+    if (!chat)
+        return;
+    chat->open_svg = fn;
+    chat->open_data = user;
+}
+
+static gboolean chat_svg_click(GtkWidget *bubble, GdkEventButton *event, gpointer data)
+{
+    Chat *chat = data;
+    const char *path = g_object_get_data(G_OBJECT(bubble), "svg");
+
+    (void)event;
+    if (chat->open_svg && path)
+        chat->open_svg(path, chat->open_data);
+    return TRUE;
+}
+
+static void chat_bubble(Chat *chat, const char *from, const char *time, const char *text, const char *svg, int outgoing)
 {
     GtkWidget *bubble;
     GtkWidget *box;
@@ -205,6 +227,17 @@ void chat_add(Chat *chat, const char *from, const char *time, const char *text, 
         gtk_box_pack_start(GTK_BOX(box), head, FALSE, FALSE, 0);
     }
     gtk_box_pack_start(GTK_BOX(box), body, FALSE, FALSE, 0);
+    if (svg && *svg) {
+        GdkPixbuf *pixbuf = sheet_pixbuf(svg, 320);
+
+        if (pixbuf) {
+            GtkWidget *pic = gtk_image_new_from_pixbuf(pixbuf);
+
+            g_object_unref(pixbuf);
+            gtk_widget_set_halign(pic, GTK_ALIGN_START);
+            gtk_box_pack_start(GTK_BOX(box), pic, FALSE, FALSE, 0);
+        }
+    }
 
     /* GtkBox фон из CSS не рисует. EventBox рисует. */
     bubble = gtk_event_box_new();
@@ -219,6 +252,10 @@ void chat_add(Chat *chat, const char *from, const char *time, const char *text, 
 
     kind = outgoing ? "bubble-out" : "bubble-in";
     gtk_style_context_add_class(gtk_widget_get_style_context(bubble), kind);
+    if (svg && *svg) {
+        g_object_set_data_full(G_OBJECT(bubble), "svg", g_strdup(svg), g_free);
+        g_signal_connect(bubble, "button-press-event", G_CALLBACK(chat_svg_click), chat);
+    }
     gtk_container_add(GTK_CONTAINER(bubble), box);
 
     row = gtk_list_box_row_new();
@@ -227,6 +264,16 @@ void chat_add(Chat *chat, const char *from, const char *time, const char *text, 
     gtk_container_add(GTK_CONTAINER(row), bubble);
     gtk_list_box_insert(GTK_LIST_BOX(chat->list), row, -1);
     gtk_widget_show_all(row);
+}
+
+void chat_add(Chat *chat, const char *from, const char *time, const char *text, int outgoing)
+{
+    chat_bubble(chat, from, time, text, NULL, outgoing);
+}
+
+void chat_add_svg(Chat *chat, const char *from, const char *time, const char *text, const char *svg, int outgoing)
+{
+    chat_bubble(chat, from, time, text, svg, outgoing);
 }
 
 void chat_read_jsonl(Chat *chat, char *text)

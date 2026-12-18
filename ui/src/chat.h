@@ -12,6 +12,9 @@ typedef struct Chat Chat;
 Chat *chat_new(void);
 GtkWidget *chat_widget(Chat *chat);
 void chat_add(Chat *chat, const char *from, const char *time, const char *text, int outgoing);
+/* Тот же пузырь и картинка SVG под текстом. Щелчок отдаёт путь в chat_on_svg. */
+void chat_add_svg(Chat *chat, const char *from, const char *time, const char *text, const char *svg, int outgoing);
+void chat_on_svg(Chat *chat, void (*fn)(const char *path, gpointer user), gpointer user);
 void chat_clear(Chat *chat);
 
 /* Строка jsonl: {"from","time","text"} и необязательное "out": true|false.
