@@ -17,7 +17,8 @@
 #include <fcntl.h>
 #include <math.h>
 #include "http_app.h"
-#include "lucien_paths.h"
+#include "json.h"
+#include "project_config.h"
 #include "rag_work.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,13 +30,18 @@
 #define DIM_MAX 4096
 #define TOP_N 8
 #define CHUNK_MAX 900
-#define MODEL_NAME "Qwen3-Embedding-0.6B-Q8_0"
+#define TAG(x) g_quark_from_string(#x)
 
-static char roots[16][1024];
-static int nroots;
-static const char *db_path = LUCIEN_SLAB;
-static const char *embed_host = "127.0.0.1";
-static int embed_port = 8081;
+static char roots[16][1024] = {{0}};
+static int nroots = 0;
+static char mems_cfg[16][1024] = {{0}};
+static int nmems = 0;
+static char db_path[512] = "";
+static char memory_fmt[512] = "";
+static char var_dir[512] = "";
+static const char *embed_host = NULL;
+static int embed_port = 0;
+static JsonNode *cfg_root = NULL;
 
 static char *read_all(FILE *fp, size_t *n_out)
 {
@@ -112,9 +118,10 @@ static int embed(const char *text, float *v, int *dim)
 	return payload ? parse_vec(payload, v, DIM_MAX, dim) : -1;
 }
 
-static struct rag_build build;
-static int n_added, dim_db;
-static time_t since_time;
+static struct rag_build build = {0};
+static int n_added = 0;
+static int dim_db = 0;
+static time_t since_time = 0;
 
 static int push_rec(const char *path, const char *text, const float *v, int dim)
 {
@@ -395,36 +402,10 @@ static void walk(const char *dir, const char *fs_root, const char *logic, int pe
 }
 
 
-static int load_lines(const char *file, char storage[][1024], int cap)
-{
-	FILE *fp = fopen(file, "r");
-	char line[1024];
-	int n = 0;
-	if (!fp)
-		return -1;
-	while (n < cap && fgets(line, sizeof line, fp)) {
-		char *s = line;
-		char *e;
-		while (*s == ' ' || *s == '\t')
-			s++;
-		if (*s == '#' || *s == '\n' || *s == 0)
-			continue;
-		e = s + strlen(s);
-		while (e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'))
-			*--e = 0;
-		snprintf(storage[n], sizeof storage[0], "%s", s);
-		n++;
-	}
-	fclose(fp);
-	return n;
-}
-
 static int load_roots(void)
 {
-	nroots = load_lines(LUCIEN_INDEX, roots, 16);
-	if (nroots < 0) {
-		fprintf(stderr, "нет %s\n", LUCIEN_INDEX);
-		nroots = 0;
+	if (nroots < 1) {
+		fprintf(stderr, "в config.json нет lucien.index\n");
 		return -1;
 	}
 	return 0;
@@ -446,7 +427,9 @@ static int do_index(void)
 			uint32_t was = build.count;
 			int r;
 			char mems[16][1024];
-			int nm = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
+			int nm = nmems;
+			for (r = 0; r < nm && r < 16; r++)
+				memcpy(mems[r], mems_cfg[r], sizeof mems[r]);
 			for (r = 0; r < nroots; r++) {
 				char logic[256], fs[768], skip[1032];
 				size_t n = 0;
@@ -493,7 +476,7 @@ static int index_memory(const char *name, const char *dir)
 	char slab[256];
 	struct stat st;
 
-	snprintf(slab, sizeof slab, LUCIEN_MEMORY, name);
+	snprintf(slab, sizeof slab, memory_fmt, name);
 	since_time = 0;
 	n_added = 0;
 	dim_db = RAG_SIM_DIM;
@@ -531,75 +514,157 @@ static int index_memory(const char *name, const char *dir)
 
 static int one_pass(void)
 {
-	char mems[16][1024];
-	int i, n;
+	int i;
 	if (load_roots() != 0)
 		return 1;
 	if (do_index() != 0)
 		return 1;
-	n = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
-	if (n < 0) {
-		fprintf(stderr, "нет %s\n", LUCIEN_MEMORY_CONF);
+	if (nmems < 1) {
+		fprintf(stderr, "в config.json нет lucien.names\n");
 		return 1;
 	}
-	for (i = 0; i < n; i++) {
-		char *sp = strchr(mems[i], ' ');
+	for (i = 0; i < nmems; i++) {
+		char line[1024];
+		char *sp;
+
+		memcpy(line, mems_cfg[i], sizeof line);
+		sp = strchr(line, ' ');
 		if (!sp || !sp[1])
 			continue;
 		*sp = 0;
-		if (!strcmp(mems[i], "expert") || !strcmp(mems[i], "taburet"))
+		if (!strcmp(line, "expert") || !strcmp(line, "taburet"))
 			continue;
-		if (index_memory(mems[i], sp + 1) != 0)
+		if (index_memory(line, sp + 1) != 0)
 			return 1;
 	}
 	return 0;
 }
 
+static int load_config(const char *path)
+{
+	char found[512];
+	char *content = NULL;
+	size_t length = 0;
+	GSList *cfg, *embed, *lucien, *index, *names;
+	const char *var, *slab, *memory;
+
+	path = project_config_file(found, sizeof found, path);
+	if (!path || !g_file_get_contents(path, &content, &length, NULL)) {
+		fprintf(stderr, "нет config.json\n");
+		return -1;
+	}
+	cfg_root = json_value_end(content, content + length, NULL, NULL);
+	g_free(content);
+	if (!cfg_root || (cfg_root->type != JSON_OBJECT && cfg_root->type != JSON_ARRAY)) {
+		fprintf(stderr, "config.json не разобран\n");
+		return -1;
+	}
+	cfg = cfg_root->value.list;
+	embed = json_get_array(cfg, TAG(embedder));
+	lucien = json_get_array(cfg, TAG(lucien));
+	embed_host = json_get_string(embed, TAG(host), NULL);
+	embed_port = (int)json_get_uint(embed, TAG(port), 0);
+	var = json_get_string(lucien, TAG(var), NULL);
+	slab = json_get_string(lucien, TAG(slab), NULL);
+	memory = json_get_string(lucien, TAG(memory), NULL);
+	if (!embed_host || embed_port < 1 || !var || !slab || !memory) {
+		fprintf(stderr, "в config.json нет embedder или lucien\n");
+		return -1;
+	}
+	snprintf(var_dir, sizeof var_dir, "%s", var);
+	snprintf(db_path, sizeof db_path, "%s", slab);
+	snprintf(memory_fmt, sizeof memory_fmt, "%s", memory);
+	nroots = 0;
+	index = json_get_array(lucien, TAG(index));
+	for (; index && nroots < 16; index = index->next) {
+		JsonNode *node = index->data;
+		const char *name, *dir;
+
+		if (!node || node->type != JSON_OBJECT)
+			continue;
+		name = json_get_string(node->value.list, TAG(name), NULL);
+		dir = json_get_string(node->value.list, TAG(path), NULL);
+		if (!dir)
+			continue;
+		if (name && name[0])
+			snprintf(roots[nroots], sizeof roots[0], "%s %s", name, dir);
+		else
+			snprintf(roots[nroots], sizeof roots[0], "%s", dir);
+		nroots++;
+	}
+	nmems = 0;
+	names = json_get_array(lucien, TAG(names));
+	for (; names && nmems < 16; names = names->next) {
+		JsonNode *node = names->data;
+		const char *name, *dir;
+
+		if (!node || node->type != JSON_STRING)
+			continue;
+		name = g_quark_to_string(node->tag_id);
+		dir = node->value.s;
+		if (!name || !dir)
+			continue;
+		snprintf(mems_cfg[nmems], sizeof mems_cfg[0], "%s %s", name, dir);
+		nmems++;
+	}
+	if (mkdir(var_dir, 0755) != 0 && errno != EEXIST)
+		return -1;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	lucien_var_dir();
+	char *config_file = NULL;
+	char *embed_cli = NULL;
+	char *only = NULL;
+	int port_cli = 0;
 	int once = 0;
 	int slab = 0;
 	int pause = 30;
-	const char *only = NULL;
-	int i;
-	for (i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--once"))
-			once = 1;
-		else if (!strcmp(argv[i], "--slab"))
-			slab = 1;
-		else if (!strcmp(argv[i], "--memory") && i + 1 < argc)
-			only = argv[++i];
-		else if (!strcmp(argv[i], "--sleep") && i + 1 < argc)
-			pause = atoi(argv[++i]);
-		else {
-			fprintf(stderr, "rag-index [--once] [--slab] [--memory cursor] [--sleep СЕКУНДЫ]\n");
-			return 2;
-		}
+	int k;
+	GOptionEntry entries[] = {
+		{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &config_file, "config.json", "FILE" },
+		{ "once",   'o', 0, G_OPTION_ARG_NONE, &once, "one pass", NULL },
+		{ "slab",   's', 0, G_OPTION_ARG_NONE, &slab, "index the common slab", NULL },
+		{ "memory", 'n', 0, G_OPTION_ARG_STRING, &only, "memory name", "NAME" },
+		{ "sleep",  't', 0, G_OPTION_ARG_INT, &pause, "pause seconds", "SEC" },
+		{ "embed",  'e', 0, G_OPTION_ARG_STRING, &embed_cli, "embed host", "HOST" },
+		{ "port",   'p', 0, G_OPTION_ARG_INT, &port_cli, "embed port", "PORT" },
+		{ NULL }
+	};
+	GOptionContext *opt = g_option_context_new("- index journals into a RAGB slab");
+
+	g_option_context_add_main_entries(opt, entries, NULL);
+	if (!g_option_context_parse(opt, &argc, &argv, NULL)) {
+		g_option_context_free(opt);
+		return 2;
 	}
-	lucien_var_dir();
+	g_option_context_free(opt);
+	if (load_config(config_file) != 0)
+		return 1;
+	if (embed_cli && embed_cli[0])
+		embed_host = embed_cli;
+	if (port_cli)
+		embed_port = port_cli;
 	if (slab) {
 		if (load_roots() != 0)
 			return 1;
 		return do_index();
 	}
 	if (only) {
-		char mems[16][1024];
-		int n = load_lines(LUCIEN_MEMORY_CONF, mems, 16);
-		int k;
-		if (n < 0) {
-			fprintf(stderr, "нет %s\n", LUCIEN_MEMORY_CONF);
-			return 1;
-		}
-		for (k = 0; k < n; k++) {
-			char *sp = strchr(mems[k], ' ');
+		for (k = 0; k < nmems; k++) {
+			char line[1024];
+			char *sp;
+
+			memcpy(line, mems_cfg[k], sizeof line);
+			sp = strchr(line, ' ');
 			if (!sp || !sp[1])
 				continue;
 			*sp = 0;
-			if (!strcmp(mems[k], only))
+			if (!strcmp(line, only))
 				return index_memory(only, sp + 1);
 		}
-		fprintf(stderr, "нет имени %s в %s\n", only, LUCIEN_MEMORY_CONF);
+		fprintf(stderr, "нет имени %s в lucien.names\n", only);
 		return 2;
 	}
 	for (;;) {

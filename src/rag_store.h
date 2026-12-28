@@ -92,13 +92,13 @@ void rag_store_close(rag_store *s);
 
 /**
  * Я эмбеддю только строку q.
- * POST 127.0.0.1:8081 /embedding {"content":"..."}.
+ * POST embedder из config.json /embedding {"content":"..."}.
  * Ответ: embedding — список из одного списка 1024 float.
  * Префикс: "Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\\nQuery: ".
  * Открываю свою корзину и цепочку overflow, затем до четырёх рекордов
  * с одним перевёрнутым битом, ближние плоскости первыми по |q·n_i|.
  * Пару битов открываю, только если кандидатов меньше 64, у двух ближайших плоскостей.
- * Восемь лучших по косинусу отдаю на 127.0.0.1:8082 POST /v1/rerank.
+ * Восемь лучших по косинусу отдаю на reranker из config.json POST /v1/rerank.
  * Счёт читаю из relevance_score.
  * Печатаю число тронутых векторов, затем путь, счёт и строку.
  * Готово, когда на «прямая речь контракт» первая строка —

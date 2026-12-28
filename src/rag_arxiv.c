@@ -10,33 +10,34 @@
 #include <errno.h>
 #include <fcntl.h>
 #include "http_app.h"
+#include "json.h"
+#include "project_config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define DIM 1024
-#define MODEL_NAME "Qwen3-Embedding-0.6B-Q8_0"
-#include "lucien_paths.h"
+#define TAG(x) g_quark_from_string(#x)
 
 #ifdef EPRINT
-static const char *feed_host = "eprint.iacr.org";
-static const char *db_path = LUCIEN_EPRINT_DB;
-static const char *store_path = LUCIEN_EPRINT_STORE;
-static const char *seen_path = LUCIEN_EPRINT_SEEN;
-static const char *state_path = LUCIEN_VAR "/eprint.start";
+static const char *crawl_name = "eprint";
 #else
-static const char *arxiv_host = "api.openalex.org";
-static const char *db_path = LUCIEN_ARXIV_DB;
-static const char *store_path = LUCIEN_ARXIV_STORE;
-static const char *seen_path = LUCIEN_ARXIV_SEEN;
-static const char *state_path = LUCIEN_ARXIV_START;
+static const char *crawl_name = "arxiv";
 #endif
-static const char *embed_host = "127.0.0.1";
-static int embed_port = 8081;
-static const char *store_bin = LUCIEN_STORE_BIN;
-static const char *query;
+static char db_path[512] = "";
+static char store_path[512] = "";
+static char seen_path[512] = "";
+static char state_path[512] = "";
+static char var_dir[512] = "";
+static const char *crawl_host = NULL;
+static const char *embed_host = NULL;
+static uint16_t    embed_port = 0;
+static const char *store_bin = NULL;
+static const char *model_name = NULL;
+static char *query = NULL;
 
 struct rec {
 	char *path;
@@ -44,8 +45,10 @@ struct rec {
 	float *v;
 };
 
-static struct rec *recs;
-static int nrec, rec_cap, dim_db;
+static struct rec *recs = NULL;
+static int nrec = 0;
+static int rec_cap = 0;
+static int dim_db = 0;
 
 static char *https_get_ua(const char *host, const char *url, const char *ua)
 {
@@ -311,7 +314,7 @@ static int write_db(void)
 	if (open_db(name, sizeof name, &dirfd, &fp) != 0)
 		return -1;
 	memset(model, 0, sizeof model);
-	snprintf(model, sizeof model, "%s", MODEL_NAME);
+	snprintf(model, sizeof model, "%s", model_name);
 	if (put_all(fp, "RAG1", 4) != 0 ||
 	    put_all(fp, &ver, 4) != 0 ||
 	    put_all(fp, &d, 4) != 0 ||
@@ -615,7 +618,7 @@ static int one_page(int start, int max_results)
 	(void)max_results;
 	fprintf(stderr, "eprint: /rss/rss.xml\n");
 	fflush(stderr);
-	resp = https_get(feed_host, "/rss/rss.xml");
+	resp = https_get(crawl_host, "/rss/rss.xml");
 	if (!resp) {
 		fprintf(stderr, "eprint: нет ответа\n");
 		return -1;
@@ -832,7 +835,7 @@ static int one_page(int start, int max_results)
 		 enc, max_results, page_no);
 	fprintf(stderr, "openalex: %s\n", url);
 	fflush(stderr);
-	resp = https_get_ua(arxiv_host, url, "rag-arxiv/1.0");
+	resp = https_get_ua(crawl_host, url, "rag-arxiv/1.0");
 	if (!resp) {
 		fprintf(stderr, "openalex: нет ответа\n");
 		return -1;
@@ -965,36 +968,104 @@ static void save_start(int start)
 	fclose(fp);
 }
 
+static const char *crawl_host_of(GSList *crawl, const char *name)
+{
+	for (; crawl; crawl = crawl->next) {
+		JsonNode *node = crawl->data;
+		const char *nm;
+
+		if (!node || node->type != JSON_OBJECT)
+			continue;
+		nm = json_get_string(node->value.list, TAG(name), NULL);
+		if (nm && !strcmp(nm, name))
+			return json_get_string(node->value.list, TAG(host), NULL);
+	}
+	return NULL;
+}
+
+static int load_config(const char *path)
+{
+	char found[512];
+	char *content = NULL;
+	size_t length = 0;
+	JsonNode *root;
+	GSList *cfg, *embed, *lucien, *crawl;
+	const char *var;
+	int dim;
+
+	path = project_config_file(found, sizeof found, path);
+	if (!path || !g_file_get_contents(path, &content, &length, NULL)) {
+		fprintf(stderr, "нет config.json\n");
+		return -1;
+	}
+	root = json_value_end(content, content + length, NULL, NULL);
+	g_free(content);
+	if (!root || (root->type != JSON_OBJECT && root->type != JSON_ARRAY)) {
+		fprintf(stderr, "config.json не разобран\n");
+		return -1;
+	}
+	cfg = root->value.list;
+	embed  = json_get_array(cfg, TAG(embedder));
+	lucien = json_get_array(cfg, TAG(lucien));
+	crawl  = json_get_array(lucien, TAG(crawl));
+	embed_host = json_get_string(embed, TAG(host), NULL);
+	embed_port = json_get_uint(embed, TAG(port), 0);
+	model_name = json_get_string(embed, TAG(model), NULL);
+	dim = (int)json_get_uint(embed, TAG(dim), 0);
+	var = json_get_string(lucien, TAG(var), NULL);
+	store_bin = json_get_string(lucien, TAG(store), NULL);
+	crawl_host = crawl_host_of(crawl, crawl_name);
+	if (!embed_host || embed_port < 1 || !model_name || dim != DIM ||
+	    !var || !store_bin || !crawl_host) {
+		fprintf(stderr, "в config.json нет embedder, lucien или crawl %s\n", crawl_name);
+		return -1;
+	}
+	snprintf(var_dir, sizeof var_dir, "%s", var);
+	snprintf(db_path, sizeof db_path, "%s/%s.db", var, crawl_name);
+	snprintf(store_path, sizeof store_path, "%s/%s.store", var, crawl_name);
+	snprintf(seen_path, sizeof seen_path, "%s/%s.seen", var, crawl_name);
+	snprintf(state_path, sizeof state_path, "%s/%s.start", var, crawl_name);
+	if (mkdir(var_dir, 0755) != 0 && errno != EEXIST)
+		return -1;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	lucien_var_dir();
+	char *config_file = NULL;
+	char *embed_cli = NULL;
+	int port_cli = 0;
 	int once = 0;
 	int pause = 3600;
 	int page = 8;
-	int i, start, got;
+	int start, got;
+	GOptionEntry entries[] = {
+		{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &config_file, "config.json", "FILE" },
+		{ "query",  'q', 0, G_OPTION_ARG_STRING, &query, "query string", "TEXT" },
+		{ "once",   'o', 0, G_OPTION_ARG_NONE, &once, "one pass", NULL },
+		{ "sleep",  't', 0, G_OPTION_ARG_INT, &pause, "pause seconds", "SEC" },
+		{ "max",    'm', 0, G_OPTION_ARG_INT, &page, "page size", "N" },
+		{ "embed",  'e', 0, G_OPTION_ARG_STRING, &embed_cli, "embed host", "HOST" },
+		{ "port",   'p', 0, G_OPTION_ARG_INT, &port_cli, "embed port", "PORT" },
+		{ NULL }
+	};
+	GOptionContext *opt = g_option_context_new("- crawl abstracts into a RAG1 db");
 
-	query = NULL;
-	for (i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--once"))
-			once = 1;
-		else if (!strcmp(argv[i], "--query") && i + 1 < argc)
-			query = argv[++i];
-		else if (!strcmp(argv[i], "--sleep") && i + 1 < argc)
-			pause = atoi(argv[++i]);
-		else if (!strcmp(argv[i], "--max") && i + 1 < argc)
-			page = atoi(argv[++i]);
-		else {
-#ifdef EPRINT
-			fprintf(stderr, "rag-eprint [--query СТРОКА] [--once] [--sleep СЕКУНДЫ] [--max N]\n");
-#else
-			fprintf(stderr, "rag-arxiv --query СТРОКА [--once] [--sleep СЕКУНДЫ] [--max N]\n");
-#endif
-			return 2;
-		}
+	g_option_context_add_main_entries(opt, entries, NULL);
+	if (!g_option_context_parse(opt, &argc, &argv, NULL)) {
+		g_option_context_free(opt);
+		return 2;
 	}
+	g_option_context_free(opt);
+	if (load_config(config_file) != 0)
+		return 1;
+	if (embed_cli && embed_cli[0])
+		embed_host = embed_cli;
+	if (port_cli)
+		embed_port = port_cli;
 #ifndef EPRINT
 	if (!query || !query[0]) {
-		fprintf(stderr, "rag-arxiv --query СТРОКА [--once] [--sleep СЕКУНДЫ] [--max N]\n");
+		fprintf(stderr, "rag-arxiv --query СТРОКА [-c config.json] [--once] [--sleep СЕКУНДЫ] [--max N] [-e HOST] [-p PORT]\n");
 		return 2;
 	}
 #endif

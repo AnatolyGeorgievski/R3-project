@@ -5,8 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
-static __thread GString *tl_body;
-static __thread GString *tl_resp;
+static __thread GString *tl_body = NULL;
+static __thread GString *tl_resp = NULL;
 
 GString *http_session_body(void)
 {

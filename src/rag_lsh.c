@@ -7,24 +7,34 @@
  * Короткий список отдаю на :8082.
  * Готово: я печатаю, лежит ли лучший полный сосед в отобранных корзинах, и восемь строк.
  */
-#include "lucien_paths.h"
 #include "rag_pages.h"
 #include "rag_mwc.h"
 
+#include <errno.h>
 #include <math.h>
 #include "http_app.h"
+#include "json.h"
+#include "project_config.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define DIM 1024
 #define NPLANE 64
 #define BBITS 16
 #define TOP 8
+#define TAG(x) g_quark_from_string(#x)
 
-static const char *db_path = LUCIEN_LSH;
+static char db_path[512] = "";
+static const char *embed_host = NULL;
+static int embed_port = 0;
+static const char *rerank_host = NULL;
+static int rerank_port = 0;
+static const char *instruct = NULL;
+static JsonNode *cfg_root = NULL;
 
 typedef struct {
 	char *path;
@@ -33,9 +43,9 @@ typedef struct {
 	uint64_t sig;
 } row_t;
 
-static row_t *rows;
-static int nrows;
-static float plane[NPLANE][DIM];
+static row_t *rows = NULL;
+static int nrows = 0;
+static float plane[NPLANE][DIM] = {{0}};
 
 static uint16_t f32_to_bf16(float x)
 {
@@ -146,13 +156,11 @@ static int embed_query(const char *q, float *v)
 	const char *payload;
 	char prompted[4096];
 
-	snprintf(prompted, sizeof prompted,
-		"Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: %s",
-		q);
+	snprintf(prompted, sizeof prompted, "%s%s", instruct, q);
 	g_string_append(body, "{\"content\":\"");
 	json_escape_append(body, prompted, strlen(prompted));
 	g_string_append(body, "\"}");
-	if (http_call(resp, &r3_tcp_driver, "127.0.0.1", 8081, "POST", "/embedding",
+	if (http_call(resp, &r3_tcp_driver, embed_host, embed_port, "POST", "/embedding",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
@@ -178,7 +186,7 @@ static int rerank(const char *q, int *cand, int n, float *scores)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (http_call(resp, &r3_tcp_driver, "127.0.0.1", 8082, "POST", "/v1/rerank",
+	if (http_call(resp, &r3_tcp_driver, rerank_host, rerank_port, "POST", "/v1/rerank",
 		      "application/json", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);
@@ -269,9 +277,47 @@ static void add_bucket(rag_store *s, uint32_t b, int *seen, int *n)
 	}
 }
 
+static int load_config(const char *path)
+{
+	char found[512];
+	char *content = NULL;
+	size_t length = 0;
+	GSList *cfg, *embed, *rerank, *lucien;
+	const char *var, *lsh;
+
+	path = project_config_file(found, sizeof found, path);
+	if (!path || !g_file_get_contents(path, &content, &length, NULL)) {
+		fprintf(stderr, "нет config.json\n");
+		return -1;
+	}
+	cfg_root = json_value_end(content, content + length, NULL, NULL);
+	g_free(content);
+	if (!cfg_root || (cfg_root->type != JSON_OBJECT && cfg_root->type != JSON_ARRAY))
+		return -1;
+	cfg = cfg_root->value.list;
+	embed = json_get_array(cfg, TAG(embedder));
+	rerank = json_get_array(cfg, TAG(reranker));
+	lucien = json_get_array(cfg, TAG(lucien));
+	embed_host = json_get_string(embed, TAG(host), NULL);
+	embed_port = (int)json_get_uint(embed, TAG(port), 0);
+	instruct = json_get_string(embed, TAG(instruct), NULL);
+	rerank_host = json_get_string(rerank, TAG(host), NULL);
+	rerank_port = (int)json_get_uint(rerank, TAG(port), 0);
+	var = json_get_string(lucien, TAG(var), NULL);
+	lsh = json_get_string(lucien, TAG(lsh), NULL);
+	if (!embed_host || embed_port < 1 || !instruct || !rerank_host || rerank_port < 1 ||
+	    !var || !lsh) {
+		fprintf(stderr, "в config.json нет embedder, reranker или lucien.lsh\n");
+		return -1;
+	}
+	snprintf(db_path, sizeof db_path, "%s", lsh);
+	if (mkdir(var, 0755) != 0 && errno != EEXIST)
+		return -1;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	lucien_var_dir();
 	rag_store *store = NULL;
 	float qv[DIM], abs16[BBITS], rs[TOP];
 	int order[BBITS];
@@ -279,15 +325,56 @@ int main(int argc, char **argv)
 	int nc = 0, i, k, best = 0, bbits = 1;
 	uint64_t qsig;
 	char query[2048];
-	if (argc < 2) {
-		fprintf(stderr, "Ты даёшь слова: rag-lsh слова\n");
-		return 1;
+	char *config_file = NULL;
+	char *embed_cli = NULL;
+	char *rerank_cli = NULL;
+	int port_cli = 0;
+	int rport_cli = 0;
+	GOptionEntry entries[] = {
+		{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &config_file, "config.json", "FILE" },
+		{ "embed",  'e', 0, G_OPTION_ARG_STRING, &embed_cli, "embed host", "HOST" },
+		{ "port",   'p', 0, G_OPTION_ARG_INT, &port_cli, "embed port", "PORT" },
+		{ "rerank", 'r', 0, G_OPTION_ARG_STRING, &rerank_cli, "rerank host", "HOST" },
+		{ "rport",  'R', 0, G_OPTION_ARG_INT, &rport_cli, "rerank port", "PORT" },
+		{ NULL }
+	};
+	GOptionContext *opt = g_option_context_new("- search lsh buckets");
+
+	g_option_context_add_main_entries(opt, entries, NULL);
+	if (!g_option_context_parse(opt, &argc, &argv, NULL)) {
+		g_option_context_free(opt);
+		return 2;
 	}
+	g_option_context_free(opt);
+	if (load_config(config_file) != 0)
+		return 1;
+	if (embed_cli && embed_cli[0])
+		embed_host = embed_cli;
+	if (port_cli)
+		embed_port = port_cli;
+	if (rerank_cli && rerank_cli[0])
+		rerank_host = rerank_cli;
+	if (rport_cli)
+		rerank_port = rport_cli;
 	query[0] = 0;
 	for (i = 1; i < argc; i++) {
+		if (argv[i][0] == '-') {
+			if ((!strcmp(argv[i], "-c") || !strcmp(argv[i], "--config") ||
+			     !strcmp(argv[i], "-e") || !strcmp(argv[i], "--embed") ||
+			     !strcmp(argv[i], "-p") || !strcmp(argv[i], "--port") ||
+			     !strcmp(argv[i], "-r") || !strcmp(argv[i], "--rerank") ||
+			     !strcmp(argv[i], "-R") || !strcmp(argv[i], "--rport")) &&
+			    i + 1 < argc)
+				i++;
+			continue;
+		}
 		if (query[0])
 			strncat(query, " ", sizeof query - strlen(query) - 1);
 		strncat(query, argv[i], sizeof query - strlen(query) - 1);
+	}
+	if (!query[0]) {
+		fprintf(stderr, "Ты даёшь слова: rag-lsh [-c config.json] слова\n");
+		return 1;
 	}
 	if (load_db() != 0) {
 		fprintf(stderr, "нет базы %s\n", db_path);

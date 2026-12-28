@@ -88,18 +88,10 @@ static int http_status(const struct http_conn *c)
 
 static void bearer_load(char *dst, size_t n)
 {
-    const char *env = getenv("MCP_BEARER");
     FILE *fp;
     char raw[256];
 
     dst[0] = 0;
-    if (env && env[0]) {
-        if (strncmp(env, "Bearer ", 7) == 0)
-            snprintf(dst, n, "%s", env);
-        else
-            snprintf(dst, n, "Bearer %s", env);
-        return;
-    }
     fp = fopen("/etc/lucien/mcp.key", "r");
     if (!fp)
         return;

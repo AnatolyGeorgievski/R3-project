@@ -16,7 +16,7 @@
 #define NTH 4
 #define NTH_EACH 400
 
-static int fails;
+static int fails = 0;
 
 static void fail(const char *s)
 {
@@ -35,7 +35,7 @@ static const char *json_names[] = { JSON_NS };
 #undef ID
 #define ID(id) JSON_ID_##id
 enum { JSON_NS, JSON_ID_COUNT };
-static GQuark json_ids[JSON_ID_COUNT];
+static GQuark json_ids[JSON_ID_COUNT] = {0};
 #undef ID
 
 static const char *json_tools[] = {

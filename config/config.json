@@ -1,0 +1,56 @@
+{
+  "$schema": "",
+  "html": {
+    "base": "/",
+    "path": "html"
+  },
+  "rest": [],
+  "http": {
+    "auth": "bearer",
+    "realm": "project",
+    "users": "/home/george/R3-net/users.jsonl"
+  },
+  "mcp": {
+    "manifest": "/home/george/R3-net/config/mcp_project.json"
+  },
+  "embedder": {
+    "host": "192.168.1.187",
+    "port": 8081,
+    "model": "Qwen3-Embedding-0.6B-Q8_0",
+    "dim": 1024,
+    "instruct": "Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: "
+  },
+  "reranker": {
+    "host": "192.168.1.187",
+    "port": 8082,
+    "model": "qwen3-reranker-0.6b-q8_0"
+  },
+  "coord": {
+    "home": "/home/george/R3-net/.coord"
+  },
+  "lucien": {
+    "etc": "/etc/lucien",
+    "var": "/var/lib/lucien",
+    "mcp": "/etc/lucien/mcp.json",
+    "db": "/var/lib/lucien/lucien.db",
+    "slab": "/var/lib/lucien/rag.slab",
+    "memory": "/var/lib/lucien/memory.%s",
+    "store": "/usr/local/bin/rag-store",
+    "index": [
+      { "path": "/home/george/godminer/log" },
+      { "path": "/home/george/R3-net/log" },
+      { "path": "/home/george/QuantumNN/log" },
+      { "name": "godminer/docs", "path": "/home/george/godminer/docs" }
+    ],
+    "names": {
+      "cursor": "/var/lib/lucien/src/cursor-log",
+      "nil": "/var/lib/lucien/src/nil"
+    },
+    "crawl": [
+      { "name": "arxiv", "host": "api.openalex.org" },
+      { "name": "eprint", "host": "eprint.iacr.org" }
+    ],
+    "lsh": "/var/lib/lucien/lsh.db"
+  },
+  "$defs": {}
+}

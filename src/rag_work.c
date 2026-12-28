@@ -3,6 +3,8 @@
 #include "rag_mwc.h"
 #include "rag_slab.h"
 #include "http_app.h"
+#include "json.h"
+#include "project_config.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,23 +31,63 @@ struct ragb_hdr {
 	uint8_t pad[44];
 };
 
-static const char *embed_host = "127.0.0.1";
-static const int embed_port = 8081;
-static const int rerank_port = 8082;
 #define RAG_TEXT 1500
-static const char *instruct =
-	"Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: ";
+#define TAG(x) g_quark_from_string(#x)
+
+static const char *embed_host = NULL;
+static int embed_port = 0;
+static const char *rerank_host = NULL;
+static int rerank_port = 0;
+static const char *instruct = NULL;
+static JsonNode *cfg_root = NULL;
+
+static int models_ready(void)
+{
+	char found[512];
+	char *content = NULL;
+	size_t length = 0;
+	const char *path;
+	GSList *cfg, *embed, *rerank;
+
+	if (embed_host)
+		return 0;
+	path = project_config_file(found, sizeof found, NULL);
+	if (!path || !g_file_get_contents(path, &content, &length, NULL)) {
+		fprintf(stderr, "нет config.json\n");
+		return -1;
+	}
+	cfg_root = json_value_end(content, content + length, NULL, NULL);
+	g_free(content);
+	if (!cfg_root || (cfg_root->type != JSON_OBJECT && cfg_root->type != JSON_ARRAY))
+		return -1;
+	cfg = cfg_root->value.list;
+	embed = json_get_array(cfg, TAG(embedder));
+	rerank = json_get_array(cfg, TAG(reranker));
+	embed_host = json_get_string(embed, TAG(host), NULL);
+	embed_port = (int)json_get_uint(embed, TAG(port), 0);
+	instruct = json_get_string(embed, TAG(instruct), NULL);
+	rerank_host = json_get_string(rerank, TAG(host), NULL);
+	rerank_port = (int)json_get_uint(rerank, TAG(port), 0);
+	if (!embed_host || embed_port < 1 || !instruct || !rerank_host || rerank_port < 1) {
+		fprintf(stderr, "в config.json нет embedder или reranker\n");
+		embed_host = NULL;
+		return -1;
+	}
+	return 0;
+}
 
 /* Реранкер восьми кусков занял около 7 с. Общий приём шины — 3 с, на этом сокете 30. */
-static int model_post(GString *resp, int port, const char *uri, const char *body, size_t len)
+static int model_post(GString *resp, const char *host, int port, const char *uri, const char *body, size_t len)
 {
 	struct http_conn c;
 	char pbuf[16];
 	int sec = 30;
 	int rc;
 
+	if (models_ready() != 0)
+		return -1;
 	snprintf(pbuf, sizeof pbuf, "%d", port);
-	if (http_init(&c, &r3_tcp_driver, embed_host, pbuf) != 0)
+	if (http_init(&c, &r3_tcp_driver, host, pbuf) != 0)
 		return -1;
 	if (c.drv->ioctl)
 		c.drv->ioctl(c.hdl, 0, &sec);
@@ -409,11 +451,13 @@ static int embed_query(const char *q, uint16_t *bf, float *qn)
 	float v[RAG_SIM_DIM];
 	int i;
 
+	if (models_ready() != 0)
+		return -1;
 	g_string_append(body, "{\"content\": \"");
 	json_escape_append(body, instruct, strlen(instruct));
 	json_escape_append(body, q, strlen(q));
 	g_string_append(body, "\"}");
-	if (model_post(resp, embed_port, "/embedding", body->str, body->len) != 0)
+	if (model_post(resp, embed_host, embed_port, "/embedding", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
 	if (!payload || parse_vec(payload, v) != 0)
@@ -468,7 +512,9 @@ static int rerank(const char *q, const char **doc, int n, float *score)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (model_post(resp, rerank_port, "/v1/rerank", body->str, body->len) != 0)
+	if (models_ready() != 0)
+		return -1;
+	if (model_post(resp, rerank_host, rerank_port, "/v1/rerank", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);
 	if (!p)
@@ -621,8 +667,8 @@ static int utf8_fit(const char *s, int n, int max)
 	return n;
 }
 
-static float rag_plane[RAG_NPLANE][RAG_SIM_DIM];
-static int rag_plane_ready;
+static float rag_plane[RAG_NPLANE][RAG_SIM_DIM] = {{0}};
+static int rag_plane_ready = 0;
 
 static void rag_make_planes(void)
 {

@@ -8,6 +8,8 @@
 #include "h128.h"
 #include "glib.h"
 #include "http_app.h"
+#include "json.h"
+#include "project_config.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,22 +25,62 @@
 #define RAG_NFLIP 4
 #define RAG_TOP 8
 
-static const char *embed_host = "127.0.0.1";
-static const int embed_port = 8081;
-static const int rerank_port = 8082;
-static const char *instruct =
-	"Instruct: Given a query, retrieve relevant passages from the project logs that answer the query\nQuery: ";
+#define TAG(x) g_quark_from_string(#x)
+
+static const char *embed_host = NULL;
+static int embed_port = 0;
+static const char *rerank_host = NULL;
+static int rerank_port = 0;
+static const char *instruct = NULL;
+static JsonNode *cfg_root = NULL;
+
+static int models_ready(void)
+{
+	char found[512];
+	char *content = NULL;
+	size_t length = 0;
+	const char *path;
+	GSList *cfg, *embed, *rerank;
+
+	if (embed_host)
+		return 0;
+	path = project_config_file(found, sizeof found, NULL);
+	if (!path || !g_file_get_contents(path, &content, &length, NULL)) {
+		fprintf(stderr, "нет config.json\n");
+		return -1;
+	}
+	cfg_root = json_value_end(content, content + length, NULL, NULL);
+	g_free(content);
+	if (!cfg_root || (cfg_root->type != JSON_OBJECT && cfg_root->type != JSON_ARRAY))
+		return -1;
+	cfg = cfg_root->value.list;
+	embed = json_get_array(cfg, TAG(embedder));
+	rerank = json_get_array(cfg, TAG(reranker));
+	embed_host = json_get_string(embed, TAG(host), NULL);
+	embed_port = (int)json_get_uint(embed, TAG(port), 0);
+	instruct = json_get_string(embed, TAG(instruct), NULL);
+	rerank_host = json_get_string(rerank, TAG(host), NULL);
+	rerank_port = (int)json_get_uint(rerank, TAG(port), 0);
+	if (!embed_host || embed_port < 1 || !instruct || !rerank_host || rerank_port < 1) {
+		fprintf(stderr, "в config.json нет embedder или reranker\n");
+		embed_host = NULL;
+		return -1;
+	}
+	return 0;
+}
 
 /* Реранкер восьми кусков занял около 7 с. Общий приём шины — 3 с, на этом сокете 30. */
-static int model_post(GString *resp, int port, const char *uri, const char *body, size_t len)
+static int model_post(GString *resp, const char *host, int port, const char *uri, const char *body, size_t len)
 {
 	struct http_conn c;
 	char pbuf[16];
 	int sec = 30;
 	int rc;
 
+	if (models_ready() != 0)
+		return -1;
 	snprintf(pbuf, sizeof pbuf, "%d", port);
-	if (http_init(&c, &r3_tcp_driver, embed_host, pbuf) != 0)
+	if (http_init(&c, &r3_tcp_driver, host, pbuf) != 0)
 		return -1;
 	if (c.drv->ioctl)
 		c.drv->ioctl(c.hdl, 0, &sec);
@@ -579,11 +621,13 @@ static int embed_query(const char *q, float *v)
 	GString *resp = http_session_resp();
 	const char *payload;
 
+	if (models_ready() != 0)
+		return -1;
 	g_string_append(body, "{\"content\": \"");
 	json_escape_append(body, instruct, strlen(instruct));
 	json_escape_append(body, q, strlen(q));
 	g_string_append(body, "\"}");
-	if (model_post(resp, embed_port, "/embedding", body->str, body->len) != 0)
+	if (model_post(resp, embed_host, embed_port, "/embedding", body->str, body->len) != 0)
 		return -1;
 	payload = http_body(resp);
 	return payload ? parse_vec(payload, v) : -1;
@@ -640,7 +684,9 @@ static int rerank(const char *q, struct hit *h, int n)
 	}
 	g_string_append(body, "]}");
 	resp = http_session_resp();
-	if (model_post(resp, rerank_port, "/v1/rerank", body->str, body->len) != 0)
+	if (models_ready() != 0)
+		return -1;
+	if (model_post(resp, rerank_host, rerank_port, "/v1/rerank", body->str, body->len) != 0)
 		return -1;
 	p = http_body(resp);
 	if (!p)
@@ -1896,6 +1942,53 @@ int main(int argc, char **argv)
 {
 	rag_store *s = NULL;
 	int rc;
+	char *config_file = NULL;
+	GOptionEntry entries[] = {
+		{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &config_file, "config.json", "FILE" },
+		{ NULL }
+	};
+	GOptionContext *opt = g_option_context_new("- store and search RAG2");
+	int i, n = 1;
+
+	g_option_context_add_main_entries(opt, entries, NULL);
+	if (!g_option_context_parse(opt, &argc, &argv, NULL)) {
+		g_option_context_free(opt);
+		return 2;
+	}
+	g_option_context_free(opt);
+	if (config_file && config_file[0]) {
+		/* Явный -c уже выбран ключом, читаем его тем же json_value. */
+		char *content = NULL;
+		size_t length = 0;
+		GSList *cfg, *embed, *rerank;
+
+		if (!g_file_get_contents(config_file, &content, &length, NULL)) {
+			fprintf(stderr, "нет %s\n", config_file);
+			return 1;
+		}
+		cfg_root = json_value_end(content, content + length, NULL, NULL);
+		g_free(content);
+		if (!cfg_root)
+			return 1;
+		cfg = cfg_root->value.list;
+		embed = json_get_array(cfg, TAG(embedder));
+		rerank = json_get_array(cfg, TAG(reranker));
+		embed_host = json_get_string(embed, TAG(host), NULL);
+		embed_port = (int)json_get_uint(embed, TAG(port), 0);
+		instruct = json_get_string(embed, TAG(instruct), NULL);
+		rerank_host = json_get_string(rerank, TAG(host), NULL);
+		rerank_port = (int)json_get_uint(rerank, TAG(port), 0);
+	}
+	for (i = 1; i < argc; i++) {
+		if (argv[i][0] == '-') {
+			if ((!strcmp(argv[i], "-c") || !strcmp(argv[i], "--config")) && i + 1 < argc)
+				i++;
+			continue;
+		}
+		argv[n++] = argv[i];
+	}
+	argc = n;
+	argv[argc] = NULL;
 
 	if (argc == 4 && strcmp(argv[1], "build") == 0)
 		return rag_store_build(argv[2], argv[3]);
@@ -1919,7 +2012,7 @@ int main(int argc, char **argv)
 		return stage5(argv[2], argv[3]);
 	if (argc == 2 && strcmp(argv[1], "stage6") == 0)
 		return stage6();
-	fprintf(stderr, "rag-store build SRC DST | rag-store find FILE СТРОКА | rag-store stage1 FILE | rag-store stage2 FILE СТРОКА | rag-store million DST | rag-store stage4 FILE | rag-store stage5 STORE page.kv | rag-store stage6\n");
+	fprintf(stderr, "rag-store [-c config.json] build SRC DST | rag-store find FILE СТРОКА | rag-store stage1 FILE | rag-store stage2 FILE СТРОКА | rag-store million DST | rag-store stage4 FILE | rag-store stage5 STORE page.kv | rag-store stage6\n");
 	return 2;
 }
 #endif

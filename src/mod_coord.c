@@ -88,6 +88,7 @@
 #include "h128.h"
 #include "hmac.h"
 #include "json.h"
+#include "project_config.h"
 
 /*! \defgroup chat_msg Chat message functions
 "anyOf": [
@@ -184,7 +185,8 @@ static GString *msg_append_uri(GString *buf, const char *name, const char *mimeT
 	_(c, content, TSTR, "message content"), \
 	_(i, id,      UINT, "list from id"), \
 	_(l, limit,   UINT, "list page size"), \
-	_(f, file,    TSTR, "path of a file to load")
+	_(f, file,    TSTR, "path of a file to load"), \
+	_(C, config,  PATH, "config.json")
 
 APPLET(coord,
        "project chat / environment server (Ring-3)",
@@ -199,15 +201,14 @@ APPLET(coord,
 #define _(s, n, t, d) KEY_##n
 #define MOD(n) __r3_mod_##n
 
-#ifndef COORD_HOME_ENV
-#define COORD_HOME_ENV "COORD_HOME"
-#endif
 #define COORD_FILE_MAX (8u * 1024u * 1024u) // 8MB
 
 // глобальная переменная для хранения домашней директории проекта
+static char coord_home_buf[512] = "";
 static const char *coord_home = NULL;
+static JsonNode *coord_cfg = NULL;
 static int coord_home_fd = -1;
-static GQuark coord_dom;
+static GQuark coord_dom = 0;
 
 /* ---- A. projects в памяти; push с головы атомарно ---- */
 typedef struct coord_project coord_project_t;
@@ -775,11 +776,30 @@ int applet_coord(int argc, char **argv)
 	long  opt_msk = 0;
 	char *opt_val[KEY_COUNT] = { NULL };
 
-	/* подкоманда перед ключами — как ubi/gpio; usage снаружи: netd coord ? */
+	/* MCP ставит флаги перед операндом: coord -p default list.
+	 * CLI оставляет подкоманду первой: coord list -p default.
+	 * Подкоманду ищем среди argv, r3_getopt сам пропускает операнд. */
 	if (argc < 2)
 		return -1;
-	const char *cmd = argv[1];
-	int opt_id = r3_getopt(argc - 1, argv + 1, opt_val, &opt_msk, &MOD(coord));
+	int ai;
+	const char *cmd = NULL;
+	for (ai = 1; ai < argc; ai++) {
+		if (!argv[ai] || argv[ai][0] == '-')
+			continue;
+		if (!strcmp(argv[ai], "post") || !strcmp(argv[ai], "list") ||
+		    !strcmp(argv[ai], "ready") || !strcmp(argv[ai], "file") ||
+		    !strcmp(argv[ai], "files")) {
+			cmd = argv[ai];
+			break;
+		}
+	}
+	if (!cmd)
+		return -1;
+	int opt_id;
+	if (argv[1] && argv[1][0] != '-')
+		opt_id = r3_getopt(argc - 1, argv + 1, opt_val, &opt_msk, &MOD(coord));
+	else
+		opt_id = r3_getopt(argc, argv, opt_val, &opt_msk, &MOD(coord));
 	if (opt_id < 0)
 		return -1;
 
@@ -981,13 +1001,34 @@ static void coord_load_chats(void)
 
 static void coord_scheme_init(void) __attribute__((constructor));
 static void coord_scheme_init(void) {
-	coord_home = getenv(COORD_HOME_ENV);
-	if (!coord_home || !coord_home[0])
-		coord_home = ".coord";
-	if (mkdir(coord_home, 0755) != 0 && errno != EEXIST)
+	char found[512];
+	char *content = NULL;
+	size_t length = 0;
+	const char *path;
+	const char *home = NULL;
+	GSList *coord;
+
+	path = project_config_file(found, sizeof found, NULL);
+	if (path && g_file_get_contents(path, &content, &length, NULL)) {
+		coord_cfg = json_value_end(content, content + length, NULL, NULL);
+		g_free(content);
+		if (coord_cfg && (coord_cfg->type == JSON_OBJECT || coord_cfg->type == JSON_ARRAY)) {
+			coord = json_get_array(coord_cfg->value.list, g_quark_from_string("coord"));
+			home = json_get_string(coord, g_quark_from_string("home"), NULL);
+		}
+	}
+	if (!home || !home[0]) {
+		fprintf(stderr, "coord: нет coord.home в config.json\n");
 		coord_home_fd = -1;
-	else
-		coord_home_fd = open(coord_home, O_RDONLY | O_DIRECTORY);
+		coord_home = "";
+	} else {
+		snprintf(coord_home_buf, sizeof coord_home_buf, "%s", home);
+		coord_home = coord_home_buf;
+		if (mkdir(coord_home, 0755) != 0 && errno != EEXIST)
+			coord_home_fd = -1;
+		else
+			coord_home_fd = open(coord_home, O_RDONLY | O_DIRECTORY);
+	}
 	mcp_scheme_add("coord://", coord_scheme);
 	coord_dom = g_quark_from_static_string("mcp");
 	coord_load_chats();

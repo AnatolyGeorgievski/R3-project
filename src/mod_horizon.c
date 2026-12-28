@@ -18,11 +18,14 @@
  * [[george]]: понимать отсылку к книге буквально, написанные и ненаписанные проекты ранжируются одинаково.
  */
 #include <stdio.h>
+#include "project_config.h"
 #include <string.h>
 
 #include "horizon_db.h"
-#include "lucien_paths.h"
+#include "json.h"
 #include "r3_module.h"
+#include <errno.h>
+#include <sys/stat.h>
 
 #undef _
 #define _(s, n, t, desc) #s #n "\x01" t desc
@@ -31,11 +34,12 @@
 #undef KEYS
 #define KEYS \
 	_(q, query, TSTR, "words"), \
-	_(f, file, TSTR, "shelf")
+	_(f, file, TSTR, "shelf"), \
+	_(c, config, PATH, "config.json")
 
 APPLET(lucien,
        "which volume matches the question",
-       "lucien -q СЛОВА [-f БАЗА]\n",
+       "lucien -q СЛОВА [-f БАЗА] [-c config.json]\n",
        KEYS);
 
 #undef _
@@ -56,15 +60,40 @@ int applet_lucien(int argc, char **argv)
 	if (r3_getopt(argc, argv, opt_val, &opt_msk, &MOD(lucien)) < 0)
 		return 2;
 	query = T(opt_msk, query) ? opt_val[KEY_query] : NULL;
-	lucien_var_dir();
-	file = T(opt_msk, file) ? opt_val[KEY_file] : LUCIEN_DB;
-	if (!query) {
-		printf("%s", __r3_mod_lucien.usage);
-		return 2;
+	{
+		char found[512];
+		char *content = NULL;
+		size_t length = 0;
+		const char *path = T(opt_msk, config) ? opt_val[KEY_config] : NULL;
+		JsonNode *root;
+		GSList *lucien;
+		const char *var, *db;
+
+		path = project_config_file(found, sizeof found, path);
+		if (!path || !g_file_get_contents(path, &content, &length, NULL)) {
+			printf("нет config.json\n");
+			return 1;
+		}
+		root = json_value_end(content, content + length, NULL, NULL);
+		g_free(content);
+		if (!root)
+			return 1;
+		lucien = json_get_array(root->value.list, g_quark_from_string("lucien"));
+		var = json_get_string(lucien, g_quark_from_string("var"), NULL);
+		db = json_get_string(lucien, g_quark_from_string("db"), NULL);
+		if (!var || !db)
+			return 1;
+		if (mkdir(var, 0755) != 0 && errno != EEXIST)
+			return 1;
+		file = T(opt_msk, file) ? opt_val[KEY_file] : db;
+		if (!query) {
+			printf("%s", __r3_mod_lucien.usage);
+			return 2;
+		}
+		if (horizon_ask(file, query) != 0) {
+			printf("дерева нет\n");
+			fflush(stdout);
+		}
+		return 0;
 	}
-	if (horizon_ask(file, query) != 0) {
-		printf("дерева нет\n");
-		fflush(stdout);
-	}
-	return 0;
 }

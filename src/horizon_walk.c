@@ -62,13 +62,13 @@ struct term {
 	int head;
 };
 
-static int nnodes;
-static GNode *shelf;
-static struct term terms[MAX_TERMS];
-static int nterms;
-static struct post posts[MAX_POST];
-static int nposts;
-static int bucket[262144];
+static int nnodes = 0;
+static GNode *shelf = NULL;
+static struct term terms[MAX_TERMS] = {{0}};
+static int nterms = 0;
+static struct post posts[MAX_POST] = {{0}};
+static int nposts = 0;
+static int bucket[262144] = {0};
 
 static int term_find(GQuark q, unsigned *slot)
 {

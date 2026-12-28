@@ -1,7 +1,7 @@
 # R3-project — сервер MCP. Каркас берётся из R3-net, библиотека из R3-lib.
 # Поиск, Люсьен и краулеры лежат здесь.
 # make
-# ./project mcp -m config/mcp_project.json -p 8455
+# ./project mcp -c config/config.json -m /home/george/R3-net/config/mcp_project.json -p 8455
 
 ARCH   ?= $(shell uname -m)
 UNAME  ?= $(shell uname -o)
@@ -17,9 +17,9 @@ OPTIMIZATION += -ffast-math -ftree-vectorize
 
 CC = gcc $(OPTIMIZATION)
 CFLAGS = -Wall -std=gnu11 -O3 -fPIC -I$(R3NET)/include -I$(R3NET)/src -Isrc -I$(R3LIB)/src -I. \
-	-DR3_PROJECT_BUILD -DRAG_APPLET -DPROJECT_MCP
+	-DR3_PROJECT_BUILD -DRAG_APPLET
 LDFLAGS = -s -pthread -lm -lz -luuid -lsqlite3 $(shell pkg-config --libs glib-2.0) -Wl,--allow-multiple-definition
-vpath %.c src $(R3NET)/src
+vpath %.c src $(R3NET)/src $(R3LIB)/src
 
 ifeq ($(UNAME),GNU/Linux)
 CFLAGS += -D_GNU_SOURCE -U_FORTIFY_SOURCE -fno-stack-protector -D_BITS_STDIO_H
@@ -30,10 +30,11 @@ NET_SRC = \
 	netd.c mod_coord.c \
 	net_printf.c \
 	r3_mcp.c r3_mcp_applet.c \
-	stream_server.c server_tcp.c tcp_driver.c config.c \
-	server_rest.c server_rest_mcp.c
+	stream_server.c server_tcp.c tcp_driver.c \
+	server_rest.c server_rest_mcp.c http_auth.c net_jsonl.c
 
-OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c http_app.c mod_horizon.c horizon_db.c bm25.c 
+OWN_SRC = project_stubs.c mod_rag.c rag_work.c publish_at.c http_app.c mod_horizon.c horizon_db.c bm25.c \
+	r3_module.c 
 
 SRC = $(NET_SRC) $(OWN_SRC)
 APP_OBJECTS := $(addprefix $(OBJDIR)/,$(SRC:.c=.o))
@@ -63,15 +64,15 @@ $(OUTPUT): $(APP_OBJECTS)
 	size $@
 
 rag-index: src/rag_log.c src/rag_work.c src/publish_at.c $(LIB_STATIC)
-	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_APPLET -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DRAG_APPLET -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
 		-o $@ src/rag_log.c src/rag_work.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-arxiv: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
-	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
 		-o $@ src/rag_arxiv.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-eprint: src/rag_arxiv.c src/publish_at.c $(LIB_STATIC)
-	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DPROJECT_MCP -DEPRINT -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
+	gcc -std=c11 -O2 -Wall -D_GNU_SOURCE -DEPRINT -I src -I $(R3NET)/include -I $(R3NET)/src -I $(R3LIB)/src \
 		-o $@ src/rag_arxiv.c src/publish_at.c src/http_app.c $(R3NET)/src/tcp_driver.c $(LIB_STATIC) -lm -pthread
 
 rag-store: src/rag_store.c src/publish_at.c $(LIB_STATIC)
@@ -100,8 +101,7 @@ install: all tools
 	mkdir -p /usr/local/bin /etc/lucien $(LUCIEN_VAR)
 	cp -a project rag-index rag-arxiv rag-eprint rag-store rag-lsh /usr/local/bin/
 	cp -a config/mcp_project.json /etc/lucien/mcp.json
-	test -f /etc/lucien/index.conf || cp -a config/index.conf /etc/lucien/index.conf
-	test -f /etc/lucien/memory.conf || cp -a config/memory.conf /etc/lucien/memory.conf
+	test -f /etc/lucien/config.json || cp -a config/config.json /etc/lucien/config.json
 
 clean:
 	rm -rf $(OUTPUT) $(OBJDIR) rag-index rag-arxiv rag-eprint rag-store rag-lsh rag-pages quark-test quark-base
